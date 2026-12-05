@@ -74,7 +74,7 @@ Outputs:
 
 ## What would make it wrong
 
-- **Percent passed as a decimal:** `bond_price(100, 5, 3, 3)` reads 500% coupon and 300% yield and returns a plausible-looking number with no error. Guard: reject rates outside (-0.5, 1) with `ValueError`, with a test that the error is raised.
+- **Percent passed as a decimal:** `bond_price(100, 5, 3, 3)` reads 500% coupon and 300% yield and returns a plausible-looking number with no error. Guard: reject rates outside [-0.5, 1] with `ValueError`, with a test that the error is raised.
 - **Root-finder bracket misses the true yield:** if the true yield is outside [-0.5, 1.0], or the price is outside the range of prices that bracket produces, `brentq` raises an error. This must stay a visible failure and never be silenced or replaced with a default.
 - **Off-by-one in the cash flow years:** discounting the first coupon by `t = 0`, or the face value by the wrong exponent. Caught by the par bond and zero-coupon tests.
 - **Face value left out of the last cash flow:** caught by the par bond test and the hand calculation.
