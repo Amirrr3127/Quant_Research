@@ -55,7 +55,7 @@ Units: prices and traded value in Indian rupees, volume in shares. Checked on on
    - average daily traded value over the past 6 months ranks in the top 250,
    - closing price is at least Rs 10,
    - at least 252 trading days of history,
-   - it has traded within the last 10 trading days (a fixed judgement choice, not a standard).
+   - it has traded within the last 10 trading days (a fixed judgement choice, not a standard), and it has a price on the month-end date itself, so it can be priced and traded then. Eligibility filters are applied first, then the top 250 are ranked among the eligible names.
 
 ## Treatment of delistings
 
