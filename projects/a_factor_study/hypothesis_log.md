@@ -13,13 +13,13 @@ In simple words, given the above 3 signal strategies, is there a pattern that ge
 
 | Item | Decision | Why |
 |---|---|---|
-| Universe | [for example: NSE large and mid caps, defined by a past-only liquidity or market-cap rule] | [YOUR ANSWER] |
+| Universe | At each month-end, the top 250 NSE-listed stocks ranked by average daily traded value over the past 6 months, with closing price of at least Rs 10 and at least 252 trading days of history. Uses only data up to that month-end. Names that later delist stay in while eligible. Thresholds are confirmed against data coverage before any returns are examined. | Approximates "large and mid caps" without index history. Traded value is a liquidity proxy for size, not market capitalisation, and the final note states this. A past-only rule avoids lookahead, and keeping delisted names limits survivorship bias. The 252-day minimum is what 12-1 momentum needs. |
 | Data | NSE daily prices (bhavcopy), corporate-action adjusted. No point-in-time fundamentals, so signals are price-based | State this limit in the final note |
-| Sample window | [start date to end date, set by data availability, not by results] | [YOUR ANSWER] |
-| Untouched final period | [for example: the last 2 years, not used for any choice of signal, window or parameter until the final test] | Needed for the validation step in week 9 |
-| Rebalance frequency | [for example: monthly, at month-end close, trade at the next open or close] | [YOUR ANSWER] |
+| Sample window | Start: the first month-end with 12 months of clean history for the full panel. End: the latest complete month-end in the data. Exact dates: [fill in after the coverage check, before any returns are looked at]. | Set by data availability, not by results, so no signal is favoured by the choice of window. Every signal uses the same sample. |
+| Untouched final period | The last 24 months of the sample, not used for any choice of signal, window, parameter or threshold until the final test. Length is reviewed against the sample length at the coverage check, before any returns are looked at. | Needed for the validation step in week 9. It is the only clean out-of-sample check, and looking at it early would spoil it. |
+| Rebalance frequency | Monthly. Signals are computed at the month-end close. Trades execute at the next trading day's close, and the holding return runs from that close to the next rebalance's trade close. | Monthly matches the standard literature and keeps costs manageable. The one-day lag means no trade uses a price that formed the signal, and it reduces bid-ask bounce in the 1-month reversal signal. Closes are cleaner than opens. |
 | Neutralisation | Market beta, size (log average traded value) and sector, by cross-sectional regression each period | Makes sure a signal is not a known factor in disguise |
-| Primary test | [for example: mean monthly rank IC of the neutralised signal, with Newey-West t-statistic; and Fama-MacBeth coefficient] | [YOUR ANSWER] |
+| Primary test | Mean monthly rank IC of the neutralised signal against next-month return, with a Newey-West t-statistic (3 lags). Fama-MacBeth coefficient is the secondary check. A signal passes if its Holm-adjusted p-value is below 0.05, using the registry's trial count at the time of reporting. | Rank IC is robust to outliers. Newey-West guards against autocorrelation in the monthly IC series. Using the registry count means the threshold already prices in every variant tried. |
 | Costs | Half-spread plus square-root impact, shown as a sensitivity range | Reported net against gross |
 
 ## 3. Multiple-testing plan
@@ -37,70 +37,63 @@ Fill in every field for every hypothesis before touching data. The definitions a
 ### H1: 12-1 momentum
 
 - **Definition:** cumulative return from month t-12 to t-2, skipping month t-1.
-- **Economic reason it might work:** [YOUR ANSWER: why would prices keep moving in the same direction?]
-- **Expected sign of next-month return:** [positive / negative / unsure]
-- **Your prior on strength in India, and why:** [YOUR ANSWER]
-- **Horizon:** [formation window and holding period]
-- **Primary test and success threshold:** [for example: neutralised mean rank IC above 0 with Newey-West t above X after Holm adjustment]
-- **What result makes me abandon it:** [YOUR ANSWER, specific]
+- **Economic reason it might work:** Investors may underreact to news, so prices adjust gradually and trends persist for months. The most recent month is skipped because short-term reversal contaminates it. See Jegadeesh and Titman (1993); the skip-month reversal is documented in Jegadeesh (1990).
+- **Expected sign of next-month return:** Positive (higher past return, higher next-month return).
+- **Horizon:** Formation over months t-12 to t-2, hold 1 month, monthly rebalance.
+- **Primary test and success threshold:** Neutralised mean monthly rank IC above 0 against next-month return, with a Newey-West t-statistic (3 lags) and a Holm-adjusted p-value below 0.05 (count from the registry, per section 2). In-sample period only.
+- **What result makes me abandon it:** In-sample neutralised IC is wrong-signed or the Holm-adjusted p-value is 0.05 or more, or the net-of-cost long-short Sharpe ratio is 0 or below across the whole cost range (checked in week 8, once the cost model exists). Why: if the IC fails after correcting for all trials, the signal can't be told apart from luck, and a signal that only works before costs can't be traded.
 
 ### H2: 1-month reversal
 
 - **Definition:** return over the most recent month, t-1 to t.
-- **Economic reason:** [YOUR ANSWER: for example liquidity provision, overreaction]
-- **Expected sign:** [YOUR ANSWER]
-- **Prior on strength in India:** [YOUR ANSWER]
-- **Horizon:** [YOUR ANSWER]
-- **Primary test and success threshold:** [YOUR ANSWER]
-- **What result makes me abandon it:** [YOUR ANSWER]
+- **Economic reason:** Sharp one-month moves can overshoot, then partly revert as liquidity providers are compensated. Part of the measured effect is bid-ask bounce, which is a measurement effect, not an economic one. See Jegadeesh (1990).
+- **Expected sign:** Negative (past-month winners fall back).
+- **Horizon:** Formation over the past 1 month, hold 1 month, monthly rebalance.
+- **Primary test and success threshold:** Neutralised mean monthly rank IC below 0 against next-month return, with a Newey-West t-statistic (3 lags) and a Holm-adjusted p-value below 0.05 (count from the registry, per section 2). In-sample period only.
+- **What result makes me abandon it:** In-sample neutralised IC is wrong-signed or not significant after Holm adjustment, or net return is 0 or below at the low end of the cost range (checked in week 8). Why: reversal trades a lot, so costs can wipe it out, and a signal that only earns money on paper isn't a real premium.
 
 ### H3: low volatility
 
 - **Definition:** standard deviation of daily returns over the past 60 trading days.
-- **Economic reason:** [YOUR ANSWER: for example leverage constraints, lottery preferences]
-- **Expected sign (return versus volatility):** [YOUR ANSWER]
-- **Prior on strength in India:** [YOUR ANSWER]
-- **Horizon:** [YOUR ANSWER]
-- **Primary test and success threshold:** [YOUR ANSWER]
-- **What result makes me abandon it:** [YOUR ANSWER]
+- **Economic reason:** Leverage-constrained investors overweight high-volatility stocks to reach higher returns, leaving them overpriced and low-volatility stocks cheap. See Frazzini and Pedersen (2014) for the leverage-constraint argument, which they make for beta.
+- **Expected sign (return versus volatility):** Negative (higher volatility, lower return).
+- **Horizon:** 60-trading-day volatility at the decision date, hold 1 month, monthly rebalance.
+- **Primary test and success threshold:** Neutralised mean monthly rank IC below 0 against next-month return, with a Newey-West t-statistic (3 lags) and a Holm-adjusted p-value below 0.05 (count from the registry, per section 2). In-sample period only.
+- **What result makes me abandon it:** In-sample neutralised IC is wrong-signed or not significant after Holm adjustment, or the effect disappears once beta is neutralised. Why: if it vanishes after neutralising beta, it was never a separate effect, just low beta under another name, and the research question asks for premiums after removing known exposures.
 
 ### H4: low beta
 
 - **Definition:** 60-day market beta, shrunk toward 1, estimated with data up to the decision date only.
-- **Economic reason:** [YOUR ANSWER]
-- **Expected sign:** [YOUR ANSWER]
-- **Prior on strength in India:** [YOUR ANSWER]
-- **Horizon:** [YOUR ANSWER]
-- **Primary test and success threshold:** [YOUR ANSWER]
-- **What result makes me abandon it:** [YOUR ANSWER]
+- **Economic reason:** Constrained investors seek market exposure through high-beta stocks instead of leverage, so high-beta stocks earn less than the CAPM predicts and low-beta stocks earn more. The beta is shrunk toward 1 because raw estimates are noisy. See Frazzini and Pedersen (2014).
+- **Expected sign:** Negative (higher beta, lower return).
+- **Horizon:** 60-day beta shrunk toward 1 at the decision date, hold 1 month, monthly rebalance.
+- **Primary test and success threshold:** Neutralised mean monthly rank IC below 0 against next-month return, with a Newey-West t-statistic (3 lags) and a Holm-adjusted p-value below 0.05 (count from the registry, per section 2). In-sample period only.
+- **What result makes me abandon it:** In-sample neutralised IC is wrong-signed or not significant after Holm adjustment once size and sector are also neutralised. Why: if beta stops working after size and sector are removed, it was a size or sector effect in disguise, not a beta effect.
 
 ### H5: idiosyncratic volatility
 
 - **Definition:** standard deviation of residual returns after regressing on the market, over the past 60 trading days.
-- **Economic reason:** [YOUR ANSWER]
-- **Expected sign:** [YOUR ANSWER]
-- **Prior on strength in India:** [YOUR ANSWER]
-- **Horizon:** [YOUR ANSWER]
-- **Primary test and success threshold:** [YOUR ANSWER]
-- **What result makes me abandon it:** [YOUR ANSWER]
+- **Economic reason:** Undiversified investors with a taste for lottery-like payoffs may overpay for stock-specific risk, and arbitrage limits make the mispricing persist because shorting volatile stocks is costly.- **Expected sign:** Negative (higher residual volatility, lower return).
+- **Horizon:** 60-trading-day residual volatility at the decision date, hold 1 month, monthly rebalance.
+- **Primary test and success threshold:** Neutralised mean monthly rank IC below 0 against next-month return, with a Newey-West t-statistic (3 lags) and a Holm-adjusted p-value below 0.05 (count from the registry, per section 2). In-sample period only.
+- **What result makes me abandon it:** In-sample neutralised IC is wrong-signed or not significant after Holm adjustment, or it adds nothing beyond H3. Why: residual volatility is closely tied to total volatility, so if it adds nothing beyond H3, reporting it as its own finding would double-count one effect.
 
 ### H6: volatility-scaled momentum
 
 - **Definition:** H1 scaled by the inverse of realised volatility estimated from data before the decision date only.
-- **Economic reason:** [YOUR ANSWER: why would scaling by past volatility help?]
-- **Expected result relative to plain momentum:** [for example: higher Sharpe ratio, smaller crashes, similar mean]
-- **Prior on strength in India:** [YOUR ANSWER]
-- **Horizon:** [YOUR ANSWER]
-- **Primary test and success threshold:** [YOUR ANSWER]
-- **What result makes me abandon it:** [YOUR ANSWER]
+- **Economic reason:** Momentum's worst losses cluster after high-volatility periods, so scaling by past volatility should reduce crashes and improve the Sharpe ratio while leaving the mean return similar. See Barroso and Santa-Clara (2015) and Daniel and Moskowitz (2016).
+- **Expected result relative to plain momentum:** Similar mean return, higher Sharpe ratio and smaller worst-month losses.
+- **Horizon:** Same as H1 (formation over months t-12 to t-2, hold 1 month, monthly rebalance), scaled by past realised volatility only.
+- **Primary test and success threshold:** The shared test (neutralised mean monthly rank IC above 0, Newey-West t with 3 lags, Holm-adjusted p-value below 0.05, in-sample only), plus the Sharpe ratio difference against H1 quoted with a standard error and a comparison of the worst months.
+- **What result makes me abandon it:** It does not beat plain H1 on Sharpe ratio and worst-month loss in-sample. Why: scaling exists only to improve risk-adjusted returns, so without that payoff the extra complexity isn't justified.
 
 ## 5. Predictions on regimes and sub-periods
 
 Before looking at the data, write what you expect:
 
-- Which signals do you expect to be strongest or weakest in high-volatility periods? [YOUR ANSWER]
-- When do you expect momentum to crash? [YOUR ANSWER]
-- Do you expect any signal to have weakened over time, and why? [YOUR ANSWER]
+- Which signals do you expect to be strongest or weakest in high-volatility periods? H2 (reversal) strongest, since liquidity demand rises and liquidity providers earn more (Jegadeesh, 1990, mechanism). H3 and H4 (low volatility, low beta) should lose least in market falls but may lag in sharp rebounds. H1 (plain momentum) weakest, suffering most in panic-type states (Daniel and Moskowitz, 2016), with H6 holding up better because scaling cuts exposure when volatility is high (Barroso and Santa-Clara, 2015). No strong view on H5. Definition of a high-volatility period: a month-end where trailing 60-trading-day volatility of the market index (the one used for beta) is above the median of its in-sample month-end values.
+- When do you expect momentum to crash? In the months when the market rebounds sharply after a sustained fall, when past losers bounce hardest (Daniel and Moskowitz, 2016). The worst momentum months should cluster there, and the week 6 crash analysis will show whether they do. Definition of a sharp rebound: a month where the market index return is in the top decile of in-sample monthly market returns and the market fell over the prior 12 months. Uses market returns only.
+- Do you expect any signal to have weakened over time, and why? Yes, the published signals (H1, H2, H3, H4) should be weaker in later sub-periods, since published effects tend to decay as more capital trades them (McLean and Pontiff) and many do not replicate (Hou, Xue and Zhang, 2020). No strong view on H5 or H6.
 
 ## 6. Amendments
 
