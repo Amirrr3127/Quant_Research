@@ -74,6 +74,7 @@ docs/_build/
 
 # Local docs (kept out of version control)
 docs/*.pdf
+papers/**/*.pdf
 
 # PyBuilder
 .pybuilder/
