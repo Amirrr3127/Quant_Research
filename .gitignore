@@ -73,6 +73,7 @@ instance/
 docs/_build/
 
 # Local docs (kept out of version control)
+docs/*.pdf
 
 # PyBuilder
 .pybuilder/
