@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-universe = pytest.importorskip("qr.data.universe")
+universe = pytest.importorskip("quant_research.common.preprocessing")
 
 RULES = {
     "top_n": 2,

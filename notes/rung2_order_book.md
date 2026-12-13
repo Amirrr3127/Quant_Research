@@ -1,6 +1,6 @@
 # Rung 2 note: limit order book and corporate actions
 
-Spec: `docs/specs/rung2_order_book.md`. Code: `src/qr/markets/order_book.py` and `src/qr/common/corporate_actions.py`.
+Spec: `docs/specs/rung2_order_book.md`. Code: `src/quant_research/mini_projects/limit_order_book/order_book.py` and `src/quant_research/common/corporate_actions.py`.
 
 ## What the code does
 

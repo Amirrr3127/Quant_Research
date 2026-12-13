@@ -2,8 +2,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-adjust = pytest.importorskip("qr.data.adjust")
-actions_mod = pytest.importorskip("qr.common.corporate_actions")
+adjust = pytest.importorskip("quant_research.common.preprocessing")
+actions_mod = pytest.importorskip("quant_research.common.corporate_actions")
 
 TOL = 1e-12
 

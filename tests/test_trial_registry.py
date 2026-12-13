@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from qr.common.trial_registry import COLUMNS, count_trials, log_trial
+from quant_research.common.trial_registry import COLUMNS, count_trials, log_trial
 
 
 def read_rows(path):

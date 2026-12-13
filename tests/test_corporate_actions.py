@@ -3,7 +3,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from qr.common.corporate_actions import (
+from quant_research.common.corporate_actions import (
     Bonus,
     Dividend,
     Split,

@@ -2,7 +2,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from qr.markets.order_book import OrderBook
+from quant_research.mini_projects.limit_order_book.order_book import OrderBook
 
 
 def example_book():

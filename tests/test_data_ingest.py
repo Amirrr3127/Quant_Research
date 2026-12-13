@@ -3,7 +3,7 @@ from datetime import date
 import pandas as pd
 import pytest
 
-ingest = pytest.importorskip("qr.data.ingest")
+ingest = pytest.importorskip("quant_research.common.preprocessing")
 
 COMMON = ["date", "isin", "symbol", "series", "open", "high", "low", "close",
           "prev_close", "volume", "traded_value"]

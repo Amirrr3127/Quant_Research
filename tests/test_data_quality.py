@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-quality = pytest.importorskip("qr.data.quality")
+quality = pytest.importorskip("quant_research.common.preprocessing")
 
 
 def inject_duplicate_date(panel, isin, row_in_isin):

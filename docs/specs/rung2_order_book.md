@@ -1,6 +1,6 @@
 # Spec: Rung 2, limit order book and corporate actions
 
-Modules: `src/qr/markets/order_book.py`, `src/qr/common/corporate_actions.py` (shared with the data layer)
+Modules: `src/quant_research/mini_projects/limit_order_book/order_book.py`, `src/quant_research/common/corporate_actions.py` (shared with the data layer)
 Tests: `tests/test_order_book.py`, `tests/test_corporate_actions.py`
 Written before the code, as step 1 of the nine-step loop.
 
@@ -8,7 +8,7 @@ Written before the code, as step 1 of the nine-step loop.
 
 Part A: simulate a toy limit order book from a stream of orders, and compute spread and depth. This is the slow, obviously correct version: plain dictionaries and loops.
 
-Part B: apply a split, a bonus issue and a dividend to a synthetic price series and show that total return is unchanged. The same event factors are used by the data layer, so they are written once in `qr/common`.
+Part B: apply a split, a bonus issue and a dividend to a synthetic price series and show that total return is unchanged. The same event factors are used by the data layer, so they are written once in `quant_research/common`.
 
 ## Part A: inputs and outputs, with units
 

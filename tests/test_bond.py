@@ -1,6 +1,6 @@
 import pytest
 
-from qr.rates.bond import (
+from quant_research.mini_projects.bond_pricing.bond import (
     bond_price,
     convexity,
     effective_convexity,

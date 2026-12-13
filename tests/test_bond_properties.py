@@ -2,7 +2,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from qr.rates.bond import (
+from quant_research.mini_projects.bond_pricing.bond import (
     bond_price,
     convexity,
     macaulay_duration,

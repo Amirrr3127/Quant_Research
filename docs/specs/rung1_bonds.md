@@ -1,6 +1,6 @@
 # Spec: Rung 1, bond pricing, yield, duration and convexity
 
-Module: `src/qr/rates/bond.py`
+Module: `src/quant_research/mini_projects/bond_pricing/bond.py`
 Tests: `tests/test_bond.py`
 Written before the added code, as step 1 of the nine-step loop.
 

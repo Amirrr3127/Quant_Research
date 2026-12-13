@@ -1,6 +1,7 @@
 numpy
 pandas
 scipy
+pyarrow
 
 # dev
 pytest
