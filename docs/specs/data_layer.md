@@ -1,6 +1,6 @@
 # Spec: Project A data layer, NSE daily prices to a clean panel and universe
 
-Module: `src/qr/data/` (proposed)
+Module: `src/quant_research/common/preprocessing.py` (ingest, quality, adjust, universe stages), orchestrated by `src/quant_research/projects/india_equity_signals/signal_study.py`
 Tests: `tests/test_data_layer.py` (proposed)
 Written before the code, as step 1 of the nine-step loop. Items marked [CONFIRM] are checked against the real files at the coverage check, before any returns are looked at.
 
@@ -27,7 +27,7 @@ Outputs:
 | `prices_adj` | Adjusted close and daily return | Return is a decimal: 0.01 means 1% |
 | `universe` | Eligible names at each month-end | One row per month-end and `isin` |
 
-Units: prices and traded value in Indian rupees, volume in shares. Checked on one file: traded value divided by volume is close to the closing price (median ratio 0.997), so traded value is in rupees. Dates are trading dates with no time zone. Stored as CSV in `data/processed/`.
+Units: prices and traded value in Indian rupees, volume in shares. Checked on one file: traded value divided by volume is close to the closing price (median ratio 0.997), so traded value is in rupees. Dates are trading dates with no time zone. Raw zips in `data/raw/` stay exactly as downloaded and are never converted. Each processed stage output is stored as Parquet in `data/processed/` (needs `pyarrow`), because about 6 million rows is slow to read back from CSV.
 
 ## Information set
 
@@ -89,7 +89,7 @@ Bhavcopy shows a security while it trades, so the last date it appears is its la
 ## Tests this spec requires
 
 - **Injected errors:** into a copy of the data, insert a missing split, a stale price (unchanged for many days) and a duplicated date. The quality suite must flag all three.
-- **Synthetic corporate actions:** a synthetic split and bonus issue applied to a synthetic series leave total return unchanged. The helper is shared with rung 2 in `qr/common`.
+- **Synthetic corporate actions:** a synthetic split and bonus issue applied to a synthetic series leave total return unchanged. The helper is shared with rung 2 in `quant_research/common`.
 - **Truncation:** cut the data at month-end t. Universe membership up to t does not change.
 - **Universe bounds:** the universe never contains a name before its first trading date or after its last.
 - **Format overlap:** where both formats exist for a date, the key columns agree.
