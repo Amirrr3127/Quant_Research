@@ -21,7 +21,7 @@ MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                          "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"}
 
-ROOT = Path(__file__).resolve().parents[2] / "data" / "raw" / "bhavcopy"
+ROOT = Path(__file__).resolve().parents[4] / "data" / "raw" / "bhavcopy"
 MANIFEST = ROOT / "manifest.csv"
 
 
