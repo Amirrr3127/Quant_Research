@@ -38,6 +38,9 @@ class SignalStudy:
     universe: pd.DataFrame = field(init=False, repr=False, default=None)
     survivorship: dict = field(init=False, repr=False, default=None)
     isin_links: dict = field(init=False, repr=False, default=None)
+    company_links: pd.DataFrame = field(init=False, repr=False, default=None)
+    company_panel: pd.DataFrame = field(init=False, repr=False, default=None)
+    company_actions: pd.DataFrame = field(init=False, repr=False, default=None)
     done: list = field(init=False, default_factory=list)
 
     def __post_init__(self):
@@ -201,6 +204,32 @@ class SignalStudy:
         self.done.append("survivorship_report")
         self._log(f"survivorship_report: done {summary}")
         return self.survivorship
+
+    def link_companies(self, max_gap_days: int = 10, max_overlap_days: int = 5) -> pd.DataFrame:
+        """Follow each company across ISIN changes, so its history is not cut.
+
+        Links every vanished ISIN to a new ISIN with the same symbol that starts next to its last
+        trade, and classifies each link by close ratio (same, split or review). Stores the
+        classified links in self.company_links and writes company_links.csv to processed_dir.
+        Stores in self.company_panel a copy of prices_raw where isin holds the company id and
+        raw_isin the original, and in self.company_actions the split events for adjusted_returns.
+        prices_raw itself is not changed, and the later steps do not use the company panel yet.
+        """
+        if self.prices_raw is None:
+            raise RuntimeError("load_raw_prices() must run before link_companies()")
+        everyone = pd.DataFrame({"isin": self.prices_raw["isin"].unique()})
+        vanished = preprocessing.vanished_names(self.prices_raw, everyone)
+        links = preprocessing.classify_links(preprocessing.link_isin_changes(
+            self.prices_raw, vanished, max_gap_days, max_overlap_days))
+        self.company_links = links
+        self.company_panel = preprocessing.apply_company_ids(self.prices_raw, links)
+        self.company_actions = preprocessing.link_actions(links)
+        links.to_csv(self.processed_dir / "company_links.csv", index=False)
+        self.done.append("link_companies")
+        self._log(f"link_companies: {links['link_type'].value_counts().to_dict()}, "
+                  f"{self.company_panel['isin'].nunique():,} companies from "
+                  f"{self.prices_raw['isin'].nunique():,} ISINs")
+        return self.company_links
 
     def isin_change_report(self, max_gap_days: int = 10, max_overlap_days: int = 5) -> dict:
         """Split the vanished names into ISIN changes and the rest. Needs survivorship_report().

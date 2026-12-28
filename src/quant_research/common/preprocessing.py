@@ -19,6 +19,10 @@ COMMON = ["date", "isin", "symbol", "series", "open", "high", "low", "close",
 # Same judgement choice as the universe's "traded in the last 10 days" rule.
 ALIVE_WITHIN_DAYS = 10
 
+# An ISIN link whose close ratio is within this of 1 is a pure ISIN change. Same size as the
+# one-day jump threshold: a move this big in one day is not an ordinary move.
+LINK_TOLERANCE = 0.25
+
 GAP_COLUMNS = ["month_end", "n_pit", "n_survivor", "n_missing", "n_replacements",
                "pct_missing", "tv_pit", "tv_missing", "pct_tv_missing"]
 
@@ -420,3 +424,88 @@ def classify_vanished(vanished: pd.DataFrame, links: pd.DataFrame) -> pd.DataFra
     out["exit_type"] = np.where(~out["vanished"], "alive",
                                 np.where(out["new_isin"].notna(), "isin_change", "no_link"))
     return out
+
+
+# ---------------------------------------------------------------------------------------------
+# Company identity: follow a company across an ISIN change so its history stays in one piece.
+# ---------------------------------------------------------------------------------------------
+
+def classify_links(links: pd.DataFrame, tolerance: float = LINK_TOLERANCE) -> pd.DataFrame:
+    """Add link_type and factor to the output of link_isin_changes, by close_ratio.
+
+    same: ratio within tolerance of 1, a pure ISIN change, factor 1.
+    split: ratio below 1 - tolerance, a split or bonus that came with a new ISIN. factor is the
+    ratio: multiply the old history by it so the return across the change is zero (the same
+    approximation detect_actions makes).
+    review: ratio above 1 + tolerance, a consolidation or a false link. factor is NaN and the
+    link is not used to merge anything.
+    """
+    out = links.copy()
+    ratio = out["close_ratio"].astype(float)
+    out["link_type"] = np.select([ratio < 1.0 - tolerance, ratio > 1.0 + tolerance],
+                                 ["split", "review"], default="same")
+    out["factor"] = np.where(out["link_type"] == "same", 1.0,
+                             np.where(out["link_type"] == "split", ratio, np.nan))
+    return out
+
+
+def _accepted_links(links: pd.DataFrame) -> pd.DataFrame:
+    """Links used to merge ISINs: review links dropped, and one old ISIN per new ISIN (nearest)."""
+    ok = links[links["link_type"] != "review"].copy()
+    ok["distance"] = ok["gap_market_days"].abs()
+    return ok.sort_values(["new_isin", "distance", "old_isin"]).drop_duplicates("new_isin")
+
+
+def company_map(links: pd.DataFrame) -> pd.DataFrame:
+    """Map each linked ISIN to a company_id: the first ISIN of its chain (A -> B -> C gives A).
+
+    links is the output of classify_links. ISINs that take part in no accepted link are not in
+    the result. A loop (A -> B -> A) ends and uses the smallest ISIN in the loop.
+    """
+    accepted = _accepted_links(links)
+    parent = dict(zip(accepted["new_isin"], accepted["old_isin"]))
+
+    def root(isin):
+        seen = []
+        while isin in parent and isin not in seen:
+            seen.append(isin)
+            isin = parent[isin]
+        if isin in seen:
+            return min(seen[seen.index(isin):])
+        return isin
+
+    members = sorted(set(parent) | set(parent.values()))
+    return pd.DataFrame({"isin": members, "company_id": [root(i) for i in members]})
+
+
+def apply_company_ids(panel: pd.DataFrame, links: pd.DataFrame) -> pd.DataFrame:
+    """Replace each linked ISIN by its company id, so a company has one history.
+
+    The isin column then holds the company id and raw_isin keeps the original. On days when two
+    ISINs of one company both traded, the row with the larger traded value is kept. The result
+    has one row per company and day, sorted by isin and date.
+    """
+    mapping = company_map(links).set_index("isin")["company_id"]
+    out = panel.assign(raw_isin=panel["isin"])
+    mapped = out["raw_isin"].map(mapping)
+    out["isin"] = mapped.where(mapped.notna(), out["raw_isin"])
+    return (out.sort_values(["isin", "date", "traded_value", "raw_isin"], kind="stable",
+                            na_position="first")
+               .drop_duplicates(["isin", "date"], keep="last")
+               .reset_index(drop=True))
+
+
+def link_actions(links: pd.DataFrame) -> pd.DataFrame:
+    """Adjustment events from split links: isin (company id), ex_date, factor.
+
+    Same shape as the actions that adjusted_close takes. Only links that were used to merge
+    ISINs give an event, and same and review links give none.
+    """
+    accepted = _accepted_links(links)
+    splits = accepted[accepted["link_type"] == "split"]
+    root = company_map(links).set_index("isin")["company_id"]
+    return pd.DataFrame({
+        "isin": splits["new_isin"].map(root),
+        "ex_date": splits["new_first_date"],
+        "factor": splits["factor"],
+    }).reset_index(drop=True)
