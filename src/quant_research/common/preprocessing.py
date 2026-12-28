@@ -1,0 +1,277 @@
+"""Data preprocessing, one script, four stages in order: load raw files, flag bad data, adjust for
+corporate actions, select the monthly universe.
+
+Stages: ingest (read_zip to compare_formats), quality flags (run_quality_suite), corporate-action
+adjustment (adjusted_close, adjusted_returns) and the monthly universe (build_universe).
+tests/test_data_*.py judge the bodies.
+"""
+from datetime import date
+
+import numpy as np
+import pandas as pd
+
+COMMON = ["date", "isin", "symbol", "series", "open", "high", "low", "close",
+          "prev_close", "volume", "traded_value"]
+
+
+def read_zip(path) -> pd.DataFrame:
+    """Read the single csv inside one raw zip into a DataFrame, untouched."""
+    # index_col=False stops pandas shifting columns when rows end with a trailing comma
+    return pd.read_csv(path, compression="zip", index_col=False, dtype={"ISIN": str})
+
+
+def _parse_old_dates(s: pd.Series) -> pd.Series:
+    """Parse 02-JAN-2012 and 13-Jul-20 style dates (month names are case-insensitive)."""
+    s = s.astype(str).str.strip()
+    out = pd.to_datetime(s, format="%d-%b-%Y", errors="coerce")
+    short = out.isna()
+    if short.any():
+        out[short] = pd.to_datetime(s[short], format="%d-%b-%y", errors="coerce")
+    if out.isna().any():
+        raise ValueError(f"unparseable dates: {s[out.isna()].unique()[:5].tolist()}")
+    return out
+
+
+def _tidy(out: pd.DataFrame) -> pd.DataFrame:
+    out["isin"] = out["isin"].astype(str).str.strip()
+    out["symbol"] = out["symbol"].astype(str).str.strip()
+    out["series"] = out["series"].astype(str).str.strip()
+    return out[COMMON + ["n_trades"]].reset_index(drop=True)
+
+
+def parse_old(df: pd.DataFrame) -> pd.DataFrame:
+    """Old format (2012 to 2023-12-29) to the COMMON columns, in that order.
+
+    TIMESTAMP is like 02-JAN-2012, and some files use a two-digit year (13-Jul-20).
+    """
+    out = pd.DataFrame({
+        "date": _parse_old_dates(df["TIMESTAMP"]),
+        "isin": df["ISIN"],
+        "symbol": df["SYMBOL"],
+        "series": df["SERIES"],
+        "open": df["OPEN"],
+        "high": df["HIGH"],
+        "low": df["LOW"],
+        "close": df["CLOSE"],
+        "prev_close": df["PREVCLOSE"],
+        "volume": df["TOTTRDQTY"],
+        "traded_value": df["TOTTRDVAL"],
+        "n_trades": df["TOTALTRADES"] if "TOTALTRADES" in df else float("nan"),
+    })
+    return _tidy(out)
+
+
+def parse_udiff(df: pd.DataFrame) -> pd.DataFrame:
+    """UDiFF format (2024-01-01 onward) to the same COMMON columns."""
+    out = pd.DataFrame({
+        "date": pd.to_datetime(df["TradDt"].astype(str).str.strip(), format="%Y-%m-%d"),
+        "isin": df["ISIN"],
+        "symbol": df["TckrSymb"],
+        "series": df["SctySrs"],
+        "open": df["OpnPric"],
+        "high": df["HghPric"],
+        "low": df["LwPric"],
+        "close": df["ClsPric"],
+        "prev_close": df["PrvsClsgPric"],
+        "volume": df["TtlTradgVol"],
+        "traded_value": df["TtlTrfVal"],
+        "n_trades": df["TtlNbOfTxsExctd"] if "TtlNbOfTxsExctd" in df else float("nan"),
+    })
+    return _tidy(out)
+
+
+def check_file_date(parsed: pd.DataFrame, expected: date) -> None:
+    """Raise ValueError unless every date inside the file equals the filename date."""
+    bad = parsed.loc[parsed["date"] != pd.Timestamp(expected), "date"].unique()
+    if len(bad):
+        raise ValueError(f"file for {expected} contains other dates: {list(bad[:5])}")
+
+
+def filter_series(df: pd.DataFrame, keep=("EQ", "BE")) -> pd.DataFrame:
+    """Keep only the listed series. If an isin has two rows on a date, keep EQ."""
+    out = df[df["series"].isin(keep)].copy()
+    # EQ sorts first among the kept series, so the first row per (date, isin) is EQ when present
+    out["_rank"] = (out["series"] != "EQ").astype(int)
+    out = (out.sort_values(["date", "isin", "_rank"], kind="stable")
+              .drop_duplicates(["date", "isin"], keep="first")
+              .drop(columns="_rank"))
+    return out.reset_index(drop=True)
+
+
+KEY_COLUMNS = ["open", "high", "low", "close", "prev_close", "volume", "traded_value"]
+
+
+def compare_formats(old: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
+    """Rows where the two formats disagree on the key columns, matched on date and isin."""
+    m = old.merge(new, on=["date", "isin", "series"], suffixes=("_old", "_new"))
+    differs = pd.Series(False, index=m.index)
+    for c in KEY_COLUMNS:
+        a, b = m[f"{c}_old"], m[f"{c}_new"]
+        differs |= ~(((a - b).abs() <= 1e-6) | (a.isna() & b.isna()))
+    return m[differs].reset_index(drop=True)
+
+
+# ---------------------------------------------------------------------------------------------
+# Stage 2: quality flags. These only report, they never change the panel.
+# ---------------------------------------------------------------------------------------------
+
+STALE_MIN_RUN = 5       # same close on this many consecutive rows counts as stale
+JUMP_THRESHOLD = 0.25   # one-day move in CLOSE beyond this (up or down) is flagged
+
+
+def _one_row_per_day(panel: pd.DataFrame) -> pd.DataFrame:
+    return (panel.drop_duplicates(["isin", "date"], keep="first")
+                 .sort_values(["isin", "date"], kind="stable"))
+
+
+def flag_duplicates(panel: pd.DataFrame) -> pd.DataFrame:
+    """Every (isin, date) that appears more than once, with the number of rows."""
+    counts = panel.groupby(["isin", "date"]).size().rename("n_rows").reset_index()
+    return counts[counts["n_rows"] > 1].reset_index(drop=True)
+
+
+def flag_stale(panel: pd.DataFrame, min_run: int = STALE_MIN_RUN) -> pd.DataFrame:
+    """Runs of at least min_run consecutive rows with an identical close, per isin."""
+    p = _one_row_per_day(panel)
+    new_run = (p["close"] != p["close"].shift()) | (p["isin"] != p["isin"].shift())
+    p = p.assign(_run=new_run.cumsum())
+    runs = (p.groupby("_run")
+              .agg(isin=("isin", "first"), start=("date", "min"), end=("date", "max"),
+                   days=("date", "size"), close=("close", "first"))
+              .reset_index(drop=True))
+    return runs[runs["days"] >= min_run].reset_index(drop=True)
+
+
+def flag_jumps(panel: pd.DataFrame, threshold: float = JUMP_THRESHOLD) -> pd.DataFrame:
+    """One-day moves in CLOSE (against the previous row of the same isin) beyond threshold.
+
+    Uses CLOSE, not PREVCLOSE: PREVCLOSE is not adjusted for splits, so a split shows up here.
+    """
+    p = _one_row_per_day(panel)
+    g = p.groupby("isin")
+    p = p.assign(prev_row_close=g["close"].shift(), prev_row_volume=g["volume"].shift())
+    p["ret"] = p["close"] / p["prev_row_close"] - 1.0
+    p["volume_ratio"] = p["volume"] / p["prev_row_volume"]
+    out = p[p["ret"].abs() > threshold]
+    return out[["isin", "date", "prev_row_close", "close", "ret", "volume_ratio"]].reset_index(drop=True)
+
+
+def run_quality_suite(panel: pd.DataFrame) -> dict:
+    """Run all checks on a copy. Returns {'duplicates', 'stale', 'jumps'} frames, empty if clean."""
+    panel = panel.copy()
+    return {"duplicates": flag_duplicates(panel),
+            "stale": flag_stale(panel),
+            "jumps": flag_jumps(panel)}
+
+
+def detect_actions(panel: pd.DataFrame, threshold: float = JUMP_THRESHOLD,
+                   min_volume_ratio: float = 1.3) -> pd.DataFrame:
+    """Candidate splits and bonuses from CLOSE drops, for review before they are used.
+
+    Returns isin, ex_date, factor (close / previous close, the multiplier for earlier history)
+    and likely, which is True when volume also rose by min_volume_ratio. Only drops are
+    candidates. Review `likely == False` rows by hand: a crash with no volume jump is usually
+    a real loss, not a split. Reverse splits (large rises) are listed by flag_jumps only.
+    """
+    j = flag_jumps(panel, threshold)
+    j = j[j["ret"] < 0]
+    return pd.DataFrame({
+        "isin": j["isin"], "ex_date": j["date"], "factor": j["close"] / j["prev_row_close"],
+        "likely": j["volume_ratio"] >= min_volume_ratio,
+    }).reset_index(drop=True)
+
+
+# ---------------------------------------------------------------------------------------------
+# Stage 3: corporate-action adjustment. actions has columns isin, ex_date, factor, where factor
+# multiplies every price strictly before ex_date (see common/corporate_actions.py).
+# ---------------------------------------------------------------------------------------------
+
+def adjusted_close(panel: pd.DataFrame, actions: pd.DataFrame, as_of=None) -> pd.DataFrame:
+    """Close adjusted for the events whose ex_date is on or before as_of (default: all of them).
+
+    Events after as_of are not applied, so nothing is adjusted with information from the future.
+    """
+    out = panel.sort_values(["isin", "date"], kind="stable").reset_index(drop=True)
+    factor = np.ones(len(out))
+    if as_of is not None:
+        actions = actions[actions["ex_date"] <= pd.Timestamp(as_of)]
+    # Work one isin at a time on its own rows only. A mask over the whole panel per event is
+    # far too slow on the full 6 million rows.
+    rows_of = out.groupby("isin").indices
+    dates = out["date"].to_numpy()
+    for isin, events in actions.groupby("isin"):
+        rows = rows_of.get(isin)
+        if rows is None:
+            continue
+        local = np.ones(len(rows))
+        row_dates = dates[rows]
+        for ex_date, f in events[["ex_date", "factor"]].itertuples(index=False):
+            local[row_dates < np.datetime64(ex_date)] *= f
+        factor[rows] = local
+    out["close"] = out["close"] * factor
+    return out
+
+
+def adjusted_returns(panel: pd.DataFrame, actions: pd.DataFrame) -> pd.DataFrame:
+    """Daily decimal return per isin from adjusted closes. First row of each isin is NaN."""
+    adj = adjusted_close(panel, actions)
+    adj["ret"] = adj.groupby("isin")["close"].pct_change()
+    return adj[["date", "isin", "close", "ret"]].rename(columns={"close": "adj_close"})
+
+
+# ---------------------------------------------------------------------------------------------
+# Stage 4: monthly point-in-time universe.
+# ---------------------------------------------------------------------------------------------
+
+def _universe(panel, top_n, min_price, min_history_days, liquidity_window_days,
+              recent_trade_days, only_isins=None) -> pd.DataFrame:
+    p = panel.drop_duplicates(["date", "isin"])
+    close = p.pivot(index="date", columns="isin", values="close").sort_index()
+    value = p.pivot(index="date", columns="isin", values="traded_value").reindex(close.index)
+
+    traded = close.notna()
+    history = traded.cumsum()
+    # Absent days count as zero traded value, so gaps lower the average.
+    liquidity = value.fillna(0.0).rolling(liquidity_window_days, min_periods=1).sum() / liquidity_window_days
+    # Traded at least once in the last recent_trade_days market days.
+    recent = traded.astype(int).rolling(recent_trade_days, min_periods=1).sum() > 0
+
+    dates = pd.Series(close.index, index=close.index)
+    month_ends = dates.groupby(dates.dt.to_period("M")).max()
+
+    rows = []
+    for month_end in month_ends:
+        ok = (traded.loc[month_end]
+              & (close.loc[month_end] >= min_price)
+              & (history.loc[month_end] >= min_history_days)
+              & recent.loc[month_end])
+        if only_isins is not None:
+            ok &= close.columns.isin(only_isins)
+        liq = liquidity.loc[month_end][ok].sort_index()
+        top = liq.sort_values(ascending=False, kind="stable").head(top_n)
+        rows.extend((month_end, isin, v) for isin, v in top.items())
+    return pd.DataFrame(rows, columns=["month_end", "isin", "avg_traded_value"])
+
+
+def build_universe(panel: pd.DataFrame, top_n: int = 250, min_price: float = 10.0,
+                   min_history_days: int = 252, liquidity_window_days: int = 126,
+                   recent_trade_days: int = 10) -> pd.DataFrame:
+    """Eligible names at each month-end (last trading date of each calendar month), one row each.
+
+    Uses data up to and including the month-end only. Eligible means: priced on the month-end,
+    close >= min_price, at least min_history_days of history, traded within the last
+    recent_trade_days market days. Eligible names are then ranked by average traded value over
+    the last liquidity_window_days market days and the top_n are kept. Names that later delist
+    stay in for the months they qualified.
+    """
+    return _universe(panel, top_n, min_price, min_history_days, liquidity_window_days,
+                     recent_trade_days)
+
+
+def survivor_only_universe(panel: pd.DataFrame, **rules) -> pd.DataFrame:
+    """Same rules, but only names still trading on the panel's last date. Shows the bias."""
+    alive = set(panel.loc[panel["date"] == panel["date"].max(), "isin"])
+    defaults = dict(top_n=250, min_price=10.0, min_history_days=252,
+                    liquidity_window_days=126, recent_trade_days=10)
+    defaults.update(rules)
+    return _universe(panel, only_isins=alive, **defaults)

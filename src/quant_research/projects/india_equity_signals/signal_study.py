@@ -1,0 +1,168 @@
+"""India equity signals study: the class that holds config and data and runs each step.
+
+run() is the table of contents: read it to see every step in order. Each step is a method below,
+with a docstring that says what it reads, what it produces and where it stores the result.
+The small tested tools live in quant_research.common.preprocessing. This class only orchestrates them.
+"""
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+import time
+
+import pandas as pd
+
+from quant_research.common import preprocessing
+
+ROOT = Path(__file__).resolve().parents[4]
+FORMAT_FOLDER = {"old": "old", "udiff": "udiff"}
+
+
+@dataclass
+class SignalStudy:
+    raw_dir: Path = ROOT / "data" / "raw" / "bhavcopy"
+    processed_dir: Path = ROOT / "data" / "processed"
+    keep_series: tuple = ("EQ", "BE")
+    start: date = date(2012, 1, 2)
+    end: date = date(2026, 12, 4)
+    verbose: bool = True
+    progress_every: int = 100  # print a progress line every this many files
+
+    manifest: pd.DataFrame = field(init=False, repr=False)
+    prices_raw: pd.DataFrame = field(init=False, repr=False, default=None)
+    quality: dict = field(init=False, repr=False, default=None)
+    actions: pd.DataFrame = field(init=False, repr=False, default=None)
+    returns: pd.DataFrame = field(init=False, repr=False, default=None)
+    universe: pd.DataFrame = field(init=False, repr=False, default=None)
+    done: list = field(init=False, default_factory=list)
+
+    def __post_init__(self):
+        self.raw_dir = Path(self.raw_dir)
+        self.processed_dir = Path(self.processed_dir)
+        if not self.raw_dir.is_dir():
+            raise FileNotFoundError(f"raw data folder not found: {self.raw_dir}")
+        if self.start > self.end:
+            raise ValueError("start must not be after end")
+        self.processed_dir.mkdir(parents=True, exist_ok=True)
+        m = pd.read_csv(self.raw_dir / "manifest.csv", parse_dates=["date"])
+        m = m[m["status"] == "ok"]
+        m = m[(m["date"] >= pd.Timestamp(self.start)) & (m["date"] <= pd.Timestamp(self.end))]
+        self.manifest = m.sort_values("date").reset_index(drop=True)
+        if self.manifest.empty:
+            raise ValueError("no files in the manifest for this window")
+
+    def _log(self, message: str) -> None:
+        if self.verbose:
+            print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
+
+    def _path(self, name: str) -> Path:
+        return self.processed_dir / f"{name}.parquet"
+
+    def load_raw_prices(self, refresh: bool = False) -> pd.DataFrame:
+        """Read every raw NSE file into one tidy table of ordinary shares (series EQ and BE).
+
+        Reads the zips listed in the manifest, in either file format. Checks that the date inside
+        each file matches its filename. Stores the result in self.prices_raw: one row per stock
+        per day with the columns date, isin, symbol, series, open, high, low, close, prev_close,
+        volume, traded_value, n_trades.
+
+        Parsing about 3,700 zips takes roughly 15 minutes, so the result is saved to
+        data/processed/prices_raw.parquet and read back from there next time. The raw zips are
+        never touched. The saved file is reused only if it covers exactly the manifest's dates;
+        pass refresh=True to rebuild it.
+        """
+        path = self._path("prices_raw")
+        if path.exists() and not refresh:
+            cached = pd.read_parquet(path)
+            if set(cached["date"].unique()) <= set(self.manifest["date"]) \
+                    and cached["date"].min() == self.manifest["date"].min() \
+                    and cached["date"].max() == self.manifest["date"].max():
+                self.prices_raw = cached
+                self._log(f"load_raw_prices: read {len(cached):,} rows from {path.name}")
+                self.done.append("load_raw_prices (from parquet)")
+                return self.prices_raw
+
+        parsers = {"old": preprocessing.parse_old, "udiff": preprocessing.parse_udiff}
+        frames = []
+        n_files = len(self.manifest)
+        started = time.time()
+        self._log(f"load_raw_prices: parsing {n_files:,} zips (no saved file found or refresh requested)")
+        for i, row in enumerate(self.manifest.itertuples(), start=1):
+            file = self.raw_dir / FORMAT_FOLDER[row.format] / row.file
+            parsed = parsers[row.format](preprocessing.read_zip(file))
+            preprocessing.check_file_date(parsed, row.date.date())
+            frames.append(preprocessing.filter_series(parsed, self.keep_series))
+            if i % self.progress_every == 0 or i == n_files:
+                elapsed = time.time() - started
+                eta = elapsed / i * (n_files - i)
+                self._log(f"  file {i:,}/{n_files:,} ({row.date.date()}), "
+                          f"{elapsed / 60:.1f} min elapsed, about {eta / 60:.1f} min left")
+        self._log("load_raw_prices: joining and writing parquet")
+        self.prices_raw = (pd.concat(frames, ignore_index=True)
+                             .sort_values(["isin", "date"]).reset_index(drop=True))
+        self.prices_raw.to_parquet(path, index=False)
+        self.done.append("load_raw_prices")
+        self._log(f"load_raw_prices: done, {len(self.prices_raw):,} rows")
+        return self.prices_raw
+
+    def flag_quality(self) -> dict:
+        """Run the duplicate, stale-price and jump checks on prices_raw.
+
+        Stores the flag tables in self.quality and in data/processed/quality_<name>.parquet.
+        Reports only; the panel is not changed.
+        """
+        self._log("flag_quality: running duplicate, stale and jump checks")
+        self.quality = preprocessing.run_quality_suite(self.prices_raw)
+        for name, frame in self.quality.items():
+            frame.to_parquet(self._path(f"quality_{name}"), index=False)
+        self.done.append("flag_quality")
+        self._log(f"flag_quality: done {({k: len(v) for k, v in self.quality.items()})}")
+        return self.quality
+
+    def adjust_prices(self) -> pd.DataFrame:
+        """Adjust for splits and bonuses, then compute daily returns from adjusted closes.
+
+        There is no corporate-actions file yet, so events are guessed from large CLOSE drops that
+        come with a volume jump (detect_actions, likely rows only). Candidates are saved to
+        data/processed/actions.parquet for review. Replace that file with a real action list when
+        you have one. Stores returns in self.returns (date, isin, adj_close, ret) and
+        data/processed/returns.parquet.
+        """
+        self._log("adjust_prices: detecting split and bonus candidates")
+        candidates = preprocessing.detect_actions(self.prices_raw)
+        self.actions = candidates[candidates["likely"]][["isin", "ex_date", "factor"]].reset_index(drop=True)
+        candidates.to_parquet(self._path("actions"), index=False)
+        self._log(f"adjust_prices: applying {len(self.actions):,} events "
+                  f"({len(candidates):,} candidates saved for review)")
+        self.returns = preprocessing.adjusted_returns(self.prices_raw, self.actions)
+        self.returns.to_parquet(self._path("returns"), index=False)
+        self.done.append("adjust_prices")
+        self._log("adjust_prices: done")
+        return self.returns
+
+    def select_universe(self, **rules) -> pd.DataFrame:
+        """Pick the investable names at each month-end from past data only.
+
+        Rules default to the spec: top 250 by 126-day average traded value, price at least Rs 10,
+        252 days of history, traded in the last 10 days. Names that later delist stay in while
+        they qualified. Stores the result in self.universe and data/processed/universe.parquet.
+        """
+        self._log("select_universe: ranking names at each month-end")
+        self.universe = preprocessing.build_universe(self.prices_raw, **rules)
+        self.universe.to_parquet(self._path("universe"), index=False)
+        self.done.append("select_universe")
+        self._log(f"select_universe: done, {len(self.universe):,} rows over "
+                  f"{self.universe['month_end'].nunique()} month-ends")
+        return self.universe
+
+    def run(self) -> "SignalStudy":
+        """Run the whole study in order. Each step reads the previous step's result."""
+        # 1. Read the raw NSE files into one tidy table of ordinary shares.
+        self.load_raw_prices()
+        # 2. Flag bad data: stale prices, duplicate dates, extreme returns.
+        self.flag_quality()
+        # 3. Adjust prices for splits and bonus issues, then compute daily returns.
+        self.adjust_prices()
+        # 4. Pick the investable stocks at each month-end, using only past data.
+        self.select_universe()
+        # 5. (week 6) Build the signals, neutralise them, test them.
+        return self
