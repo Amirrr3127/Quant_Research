@@ -17,11 +17,13 @@ def main() -> None:
         print(f"  {key}: {value:,.2f}")
     print("survivorship sensitivity to the definition of alive:")
     print(study.survivorship["sensitivity"].round(2).to_string(index=False))
-    classified = study.isin_links["classified"]
-    print("vanished names by exit type:")
-    print(classified.loc[classified["vanished"], "exit_type"].value_counts().to_string())
-    print("vanished names by year of last trade and exit type:")
-    print(study.isin_links["by_year"].to_string())
+    links = study.company_links
+    print(f"company links by type: {links['link_type'].value_counts().to_dict()}")
+    print(f"companies: {study.company_panel['isin'].nunique():,} "
+          f"from {study.company_panel['raw_isin'].nunique():,} ISINs (funds left out)")
+    vanished = study.survivorship["vanished"]
+    print(f"names still vanished after linking: {int(vanished['vanished'].sum())} "
+          f"of {len(vanished)} ever in the universe")
 
 
 if __name__ == "__main__":

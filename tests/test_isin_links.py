@@ -99,6 +99,9 @@ def test_report_needs_the_survivorship_report_first(study):
 
 def test_report_writes_three_csvs_and_counts_by_year(study, panel_factory):
     study.prices_raw = company(panel_factory)
+    # A close ratio far above 1 makes this a review link: the company panel leaves OLD and NEW
+    # apart, so OLD still counts as vanished and the report has an ISIN change to find.
+    study.prices_raw.loc[study.prices_raw["isin"] == "NEW", "close"] *= 10
     study.survivorship_report(windows=(10,), **RULES)
     result = study.isin_change_report()
     for name in ("isin_links", "vanished_classified", "vanished_by_year"):

@@ -509,3 +509,26 @@ def link_actions(links: pd.DataFrame) -> pd.DataFrame:
         "ex_date": splits["new_first_date"],
         "factor": splits["factor"],
     }).reset_index(drop=True)
+
+
+def to_company_ids(events: pd.DataFrame, links: pd.DataFrame) -> pd.DataFrame:
+    """Re-key adjustment events (isin, ex_date, factor) from a raw ISIN to its company id.
+
+    The company panel is keyed on company id, and adjusted_close matches events by that key.
+    Events on ISINs that took part in no accepted link are returned unchanged.
+    """
+    mapping = company_map(links).set_index("isin")["company_id"]
+    out = events.copy()
+    mapped = out["isin"].map(mapping)
+    out["isin"] = mapped.where(mapped.notna(), out["isin"])
+    return out
+
+
+# Fund and ETF units have ISINs starting INF. They are not ordinary shares, so they stay out of
+# the company panel (the raw panel keeps them).
+FUND_PREFIXES = ("INF",)
+
+
+def drop_funds(panel: pd.DataFrame, prefixes=FUND_PREFIXES) -> pd.DataFrame:
+    """Rows whose ISIN does not start with one of the fund prefixes (default INF)."""
+    return panel[~panel["isin"].str.startswith(tuple(prefixes))].reset_index(drop=True)

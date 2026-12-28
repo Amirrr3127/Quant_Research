@@ -66,6 +66,12 @@ class SignalStudy:
     def _path(self, name: str) -> Path:
         return self.processed_dir / f"{name}.parquet"
 
+    def _need_company_panel(self) -> pd.DataFrame:
+        """The company panel, built from prices_raw first if it does not exist yet."""
+        if self.company_panel is None:
+            self.link_companies()
+        return self.company_panel
+
     def load_raw_prices(self, refresh: bool = False) -> pd.DataFrame:
         """Read every raw NSE file into one tidy table of ordinary shares (series EQ and BE).
 
@@ -86,6 +92,7 @@ class SignalStudy:
                     and cached["date"].min() == self.manifest["date"].min() \
                     and cached["date"].max() == self.manifest["date"].max():
                 self.prices_raw = cached
+                self.company_panel = None  # built from the old prices, so it is stale now
                 self._log(f"load_raw_prices: read {len(cached):,} rows from {path.name}")
                 self.done.append("load_raw_prices (from parquet)")
                 return self.prices_raw
@@ -109,6 +116,7 @@ class SignalStudy:
         self.prices_raw = (pd.concat(frames, ignore_index=True)
                              .sort_values(["isin", "date"]).reset_index(drop=True))
         self.prices_raw.to_parquet(path, index=False)
+        self.company_panel = None
         self.done.append("load_raw_prices")
         self._log(f"load_raw_prices: done, {len(self.prices_raw):,} rows")
         return self.prices_raw
@@ -130,19 +138,28 @@ class SignalStudy:
     def adjust_prices(self) -> pd.DataFrame:
         """Adjust for splits and bonuses, then compute daily returns from adjusted closes.
 
-        There is no corporate-actions file yet, so events are guessed from large CLOSE drops that
-        come with a volume jump (detect_actions, likely rows only). Candidates are saved to
-        data/processed/actions.parquet for review. Replace that file with a real action list when
-        you have one. Stores returns in self.returns (date, isin, adj_close, ret) and
-        data/processed/returns.parquet.
+        Works on the company panel (built by link_companies, which this calls if needed), so the
+        isin column of self.returns is the company id. There is no corporate-actions file yet, so
+        two kinds of events are used: splits and bonuses guessed from large CLOSE drops that
+        come with a volume jump (detect_actions on the raw ISIN panel, likely rows only, re-keyed
+        to company ids), and splits that came with an ISIN change (company_actions, from the
+        close ratio of the link). The raw detector cannot see the second kind, since neither
+        ISIN has a jump of its own, so no split is adjusted twice. Candidates are saved to
+        data/processed/actions.parquet for review. Stores returns in self.returns (date, isin,
+        adj_close, ret) and data/processed/returns.parquet.
         """
+        panel = self._need_company_panel()
         self._log("adjust_prices: detecting split and bonus candidates")
-        candidates = preprocessing.detect_actions(self.prices_raw)
-        self.actions = candidates[candidates["likely"]][["isin", "ex_date", "factor"]].reset_index(drop=True)
+        candidates = preprocessing.detect_actions(preprocessing.drop_funds(self.prices_raw))
+        detected = candidates[candidates["likely"]][["isin", "ex_date", "factor"]]
+        detected = preprocessing.to_company_ids(detected, self.company_links)
+        parts = [part for part in (detected, self.company_actions) if not part.empty]
+        self.actions = (pd.concat(parts, ignore_index=True) if parts
+                        else detected.iloc[0:0].reset_index(drop=True))
         candidates.to_parquet(self._path("actions"), index=False)
         self._log(f"adjust_prices: applying {len(self.actions):,} events "
                   f"({len(candidates):,} candidates saved for review)")
-        self.returns = preprocessing.adjusted_returns(self.prices_raw, self.actions)
+        self.returns = preprocessing.adjusted_returns(panel, self.actions)
         self.returns.to_parquet(self._path("returns"), index=False)
         self.done.append("adjust_prices")
         self._log("adjust_prices: done")
@@ -153,10 +170,12 @@ class SignalStudy:
 
         Rules default to the spec: top 250 by 126-day average traded value, price at least Rs 10,
         252 days of history, traded in the last 10 days. Names that later delist stay in while
-        they qualified. Stores the result in self.universe and data/processed/universe.parquet.
+        they qualified. Works on the company panel, so a company keeps its history across an ISIN
+        change and funds are excluded. The isin column of the result is the company id. Stores the
+        result in self.universe and data/processed/universe.parquet.
         """
         self._log("select_universe: ranking names at each month-end")
-        self.universe = preprocessing.build_universe(self.prices_raw, **rules)
+        self.universe = preprocessing.build_universe(self._need_company_panel(), **rules)
         self.universe.to_parquet(self._path("universe"), index=False)
         self.done.append("select_universe")
         self._log(f"select_universe: done, {len(self.universe):,} rows over "
@@ -167,30 +186,32 @@ class SignalStudy:
                             **rules) -> dict:
         """Compare the point-in-time universe with a survivor-only one and save the result.
 
-        Needs prices_raw. Uses self.universe if select_universe() has run and no rules are
-        passed, otherwise builds the point-in-time universe from the rules (defaults match the
-        spec). "Alive" means traded within the last ALIVE_WITHIN_DAYS market days. Writes
-        survivorship_gap.csv, survivorship_vanished.csv and survivorship_sensitivity.csv to
-        processed_dir (the sensitivity file repeats the comparison for each window in
-        windows), and survivorship_gap.png and survivorship_vanished.png to figure_dir. Stores the tables and the headline
-        numbers in self.survivorship. Not a trial: nothing here is logged in the registry.
+        Needs prices_raw, and works on the company panel (built if missing), so a company that
+        only changed ISIN is not counted as vanished. Uses self.universe if select_universe()
+        has run and no rules are passed, otherwise builds the point-in-time universe from the
+        rules (defaults match the spec). "Alive" means traded within the last
+        ALIVE_WITHIN_DAYS market days. Writes survivorship_gap.csv, survivorship_vanished.csv
+        and survivorship_sensitivity.csv to processed_dir (the sensitivity file repeats the
+        comparison for each window in windows), and survivorship_gap.png and
+        survivorship_vanished.png to figure_dir. Stores the tables and the headline numbers in
+        self.survivorship. Not a trial: nothing here is logged in the registry.
         """
         if self.prices_raw is None:
             raise RuntimeError("load_raw_prices() must run before survivorship_report()")
         from quant_research.projects.india_equity_signals import survivorship_plots
 
         self._log("survivorship_report: comparing point-in-time and survivor-only universes")
+        panel = self._need_company_panel()
         if self.universe is not None and not rules:
             pit = self.universe
         else:
-            pit = preprocessing.build_universe(self.prices_raw, **rules)
-        survivor = preprocessing.survivor_only_universe(self.prices_raw, **rules)
+            pit = preprocessing.build_universe(panel, **rules)
+        survivor = preprocessing.survivor_only_universe(panel, **rules)
         gap = preprocessing.survivorship_gap(pit, survivor)
-        vanished = preprocessing.vanished_names(self.prices_raw, pit)
+        vanished = preprocessing.vanished_names(panel, pit)
         summary = preprocessing.survivorship_summary(gap, vanished)
         self._log("survivorship_report: repeating for other definitions of alive")
-        sensitivity = preprocessing.survivorship_sensitivity(
-            self.prices_raw, pit, windows, **rules)
+        sensitivity = preprocessing.survivorship_sensitivity(panel, pit, windows, **rules)
 
         gap.to_csv(self.processed_dir / "survivorship_gap.csv", index=False)
         vanished.to_csv(self.processed_dir / "survivorship_vanished.csv", index=False)
@@ -213,22 +234,25 @@ class SignalStudy:
         classified links in self.company_links and writes company_links.csv to processed_dir.
         Stores in self.company_panel a copy of prices_raw where isin holds the company id and
         raw_isin the original, and in self.company_actions the split events for adjusted_returns.
-        prices_raw itself is not changed, and the later steps do not use the company panel yet.
+        Fund and ETF ISINs (INF) are left out of the company panel and are never linked.
+        prices_raw itself is not changed. adjust_prices, select_universe and survivorship_report
+        all work on the company panel.
         """
         if self.prices_raw is None:
             raise RuntimeError("load_raw_prices() must run before link_companies()")
-        everyone = pd.DataFrame({"isin": self.prices_raw["isin"].unique()})
-        vanished = preprocessing.vanished_names(self.prices_raw, everyone)
+        equities = preprocessing.drop_funds(self.prices_raw)
+        everyone = pd.DataFrame({"isin": equities["isin"].unique()})
+        vanished = preprocessing.vanished_names(equities, everyone)
         links = preprocessing.classify_links(preprocessing.link_isin_changes(
-            self.prices_raw, vanished, max_gap_days, max_overlap_days))
+            equities, vanished, max_gap_days, max_overlap_days))
         self.company_links = links
-        self.company_panel = preprocessing.apply_company_ids(self.prices_raw, links)
+        self.company_panel = preprocessing.apply_company_ids(equities, links)
         self.company_actions = preprocessing.link_actions(links)
         links.to_csv(self.processed_dir / "company_links.csv", index=False)
         self.done.append("link_companies")
         self._log(f"link_companies: {links['link_type'].value_counts().to_dict()}, "
                   f"{self.company_panel['isin'].nunique():,} companies from "
-                  f"{self.prices_raw['isin'].nunique():,} ISINs")
+                  f"{self.company_panel['raw_isin'].nunique():,} ISINs (funds left out)")
         return self.company_links
 
     def isin_change_report(self, max_gap_days: int = 10, max_overlap_days: int = 5) -> dict:
@@ -238,7 +262,9 @@ class SignalStudy:
         trading within max_overlap_days before to max_gap_days after its last trade (market
         days). Writes isin_links.csv, vanished_classified.csv and vanished_by_year.csv to
         processed_dir. "no_link" names are not all delistings: mergers and moves to other series
-        cannot be told apart here.
+        cannot be told apart here. Not part of run() any more: link_companies merges the ISIN
+        changes it finds, so what is vanished after survivorship_report is mostly not an ISIN
+        change. Kept for looking at what the company panel left unmerged (review links).
         """
         if self.survivorship is None:
             raise RuntimeError("survivorship_report() must run before isin_change_report()")
@@ -277,13 +303,13 @@ class SignalStudy:
         self.load_raw_prices()
         # 2. Flag bad data: stale prices, duplicate dates, extreme returns.
         self.flag_quality()
-        # 3. Adjust prices for splits and bonus issues, then compute daily returns.
+        # 3. Follow each company across ISIN changes and leave out funds: the company panel.
+        self.link_companies()
+        # 4. Adjust company prices for splits and bonus issues, then compute daily returns.
         self.adjust_prices()
-        # 4. Pick the investable stocks at each month-end, using only past data.
+        # 5. Pick the investable stocks at each month-end, using only past data.
         self.select_universe()
-        # 5. Compare that universe with a survivor-only one: CSVs, figure and headline numbers.
+        # 6. Compare that universe with a survivor-only one: CSVs, figures and headline numbers.
         self.survivorship_report()
-        # 6. Of the vanished names, find the ones that only changed ISIN.
-        self.isin_change_report()
         # 7. (week 6) Build the signals, neutralise them, test them.
         return self
