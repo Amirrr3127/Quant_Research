@@ -11,10 +11,12 @@ import time
 
 import pandas as pd
 
-from quant_research.common import preprocessing
+from quant_research.common import preprocessing, trial_registry
 
 ROOT = Path(__file__).resolve().parents[4]
 FORMAT_FOLDER = {"old": "old", "udiff": "udiff"}
+IN_SAMPLE = (date(2013, 1, 31), date(2024, 11, 29))
+HOLDOUT_START = date(2024, 12, 1)  # nothing from here on is used until the final test
 
 
 @dataclass
@@ -153,6 +155,19 @@ class SignalStudy:
         self._log(f"select_universe: done, {len(self.universe):,} rows over "
                   f"{self.universe['month_end'].nunique()} month-ends")
         return self.universe
+
+    def log_trial(self, signal: str, parameters: dict, result, *,
+                  registry_path=trial_registry.DEFAULT_PATH) -> int:
+        """Record one signal test in the trial registry and return its id.
+
+        Call once per run, including runs that fail or get abandoned: every idea tried counts
+        toward the multiple-testing correction. The data window is always IN_SAMPLE and cannot
+        be passed in, so a trial can never be logged against the holdout.
+        """
+        trial_id = trial_registry.log_trial(
+            signal, parameters, IN_SAMPLE, result, path=registry_path)
+        self._log(f"log_trial: trial {trial_id} logged for {signal}")
+        return trial_id
 
     def run(self) -> "SignalStudy":
         """Run the whole study in order. Each step reads the previous step's result."""
