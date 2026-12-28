@@ -4,10 +4,10 @@ run() is the table of contents: read it to see every step in order. Each step is
 with a docstring that says what it reads, what it produces and where it stores the result.
 The small tested tools live in quant_research.common.preprocessing. This class only orchestrates them.
 """
+import time
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-import time
 
 import pandas as pd
 
@@ -23,6 +23,7 @@ HOLDOUT_START = date(2024, 12, 1)  # nothing from here on is used until the fina
 class SignalStudy:
     raw_dir: Path = ROOT / "data" / "raw" / "bhavcopy"
     processed_dir: Path = ROOT / "data" / "processed"
+    figure_dir: Path = ROOT / "docs" / "figures"
     keep_series: tuple = ("EQ", "BE")
     start: date = date(2012, 1, 2)
     end: date = date(2026, 12, 4)
@@ -35,11 +36,13 @@ class SignalStudy:
     actions: pd.DataFrame = field(init=False, repr=False, default=None)
     returns: pd.DataFrame = field(init=False, repr=False, default=None)
     universe: pd.DataFrame = field(init=False, repr=False, default=None)
+    survivorship: dict = field(init=False, repr=False, default=None)
     done: list = field(init=False, default_factory=list)
 
     def __post_init__(self):
         self.raw_dir = Path(self.raw_dir)
         self.processed_dir = Path(self.processed_dir)
+        self.figure_dir = Path(self.figure_dir)
         if not self.raw_dir.is_dir():
             raise FileNotFoundError(f"raw data folder not found: {self.raw_dir}")
         if self.start > self.end:
@@ -156,6 +159,46 @@ class SignalStudy:
                   f"{self.universe['month_end'].nunique()} month-ends")
         return self.universe
 
+    def survivorship_report(self, windows=(1, preprocessing.ALIVE_WITHIN_DAYS, 20),
+                            **rules) -> dict:
+        """Compare the point-in-time universe with a survivor-only one and save the result.
+
+        Needs prices_raw. Uses self.universe if select_universe() has run and no rules are
+        passed, otherwise builds the point-in-time universe from the rules (defaults match the
+        spec). "Alive" means traded within the last ALIVE_WITHIN_DAYS market days. Writes
+        survivorship_gap.csv, survivorship_vanished.csv and survivorship_sensitivity.csv to
+        processed_dir (the sensitivity file repeats the comparison for each window in
+        windows), and survivorship.png to figure_dir. Stores the tables and the headline
+        numbers in self.survivorship. Not a trial: nothing here is logged in the registry.
+        """
+        if self.prices_raw is None:
+            raise RuntimeError("load_raw_prices() must run before survivorship_report()")
+        from quant_research.projects.india_equity_signals import survivorship_plots
+
+        self._log("survivorship_report: comparing point-in-time and survivor-only universes")
+        if self.universe is not None and not rules:
+            pit = self.universe
+        else:
+            pit = preprocessing.build_universe(self.prices_raw, **rules)
+        survivor = preprocessing.survivor_only_universe(self.prices_raw, **rules)
+        gap = preprocessing.survivorship_gap(pit, survivor)
+        vanished = preprocessing.vanished_names(self.prices_raw, pit)
+        summary = preprocessing.survivorship_summary(gap, vanished)
+        self._log("survivorship_report: repeating for other definitions of alive")
+        sensitivity = preprocessing.survivorship_sensitivity(
+            self.prices_raw, pit, windows, **rules)
+
+        gap.to_csv(self.processed_dir / "survivorship_gap.csv", index=False)
+        vanished.to_csv(self.processed_dir / "survivorship_vanished.csv", index=False)
+        sensitivity.to_csv(self.processed_dir / "survivorship_sensitivity.csv", index=False)
+        survivorship_plots.plot_survivorship(gap, vanished, self.figure_dir / "survivorship.png")
+
+        self.survivorship = {"gap": gap, "vanished": vanished,
+                             "sensitivity": sensitivity, "summary": summary}
+        self.done.append("survivorship_report")
+        self._log(f"survivorship_report: done {summary}")
+        return self.survivorship
+
     def log_trial(self, signal: str, parameters: dict, result, *,
                   registry_path=trial_registry.DEFAULT_PATH) -> int:
         """Record one signal test in the trial registry and return its id.
@@ -179,5 +222,7 @@ class SignalStudy:
         self.adjust_prices()
         # 4. Pick the investable stocks at each month-end, using only past data.
         self.select_universe()
-        # 5. (week 6) Build the signals, neutralise them, test them.
+        # 5. Compare that universe with a survivor-only one: CSVs, figure and headline numbers.
+        self.survivorship_report()
+        # 6. (week 6) Build the signals, neutralise them, test them.
         return self

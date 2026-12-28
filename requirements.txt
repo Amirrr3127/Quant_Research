@@ -2,6 +2,7 @@ numpy
 pandas
 scipy
 pyarrow
+matplotlib
 
 # dev
 pytest

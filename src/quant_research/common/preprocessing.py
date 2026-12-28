@@ -3,7 +3,9 @@ corporate actions, select the monthly universe.
 
 Stages: ingest (read_zip to compare_formats), quality flags (run_quality_suite), corporate-action
 adjustment (adjusted_close, adjusted_returns) and the monthly universe (build_universe).
-tests/test_data_*.py judge the bodies.
+Survivorship diagnostics (survivorship_gap and friends) sit at the end and compare the
+point-in-time universe with a survivor-only one.
+tests/test_data_*.py and tests/test_survivorship.py judge the bodies.
 """
 from datetime import date
 
@@ -12,6 +14,13 @@ import pandas as pd
 
 COMMON = ["date", "isin", "symbol", "series", "open", "high", "low", "close",
           "prev_close", "volume", "traded_value"]
+
+# A name counts as alive at the end of the data if it traded within this many market days.
+# Same judgement choice as the universe's "traded in the last 10 days" rule.
+ALIVE_WITHIN_DAYS = 10
+
+GAP_COLUMNS = ["month_end", "n_pit", "n_survivor", "n_missing", "n_replacements",
+               "pct_missing", "tv_pit", "tv_missing", "pct_tv_missing"]
 
 
 def read_zip(path) -> pd.DataFrame:
@@ -268,10 +277,102 @@ def build_universe(panel: pd.DataFrame, top_n: int = 250, min_price: float = 10.
                      recent_trade_days)
 
 
-def survivor_only_universe(panel: pd.DataFrame, **rules) -> pd.DataFrame:
-    """Same rules, but only names still trading on the panel's last date. Shows the bias."""
-    alive = set(panel.loc[panel["date"] == panel["date"].max(), "isin"])
-    defaults = dict(top_n=250, min_price=10.0, min_history_days=252,
-                    liquidity_window_days=126, recent_trade_days=10)
+def alive_isins(panel: pd.DataFrame, within_days: int = ALIVE_WITHIN_DAYS) -> set:
+    """ISINs that traded in the last within_days market days of the panel.
+
+    within_days=1 means "traded on the panel's last date". A live stock can miss a single day
+    (common in series BE), so the default is the spec's 10 days. If the panel has fewer market
+    days than within_days, every name in it counts as alive.
+    """
+    if within_days < 1:
+        raise ValueError("within_days must be at least 1")
+    market_days = panel["date"].drop_duplicates().sort_values()
+    cutoff = market_days.iloc[max(len(market_days) - within_days, 0)]
+    return set(panel.loc[panel["date"] >= cutoff, "isin"])
+
+
+def survivor_only_universe(panel: pd.DataFrame, *, alive_within_days: int = ALIVE_WITHIN_DAYS,
+                           **rules) -> pd.DataFrame:
+    """Same rules, but only names still alive at the end of the data. Shows the bias.
+
+    Alive means traded within the last alive_within_days market days (see alive_isins).
+    """
+    alive = alive_isins(panel, alive_within_days)
+    defaults = {"top_n": 250, "min_price": 10.0, "min_history_days": 252,
+                "liquidity_window_days": 126, "recent_trade_days": 10}
     defaults.update(rules)
     return _universe(panel, only_isins=alive, **defaults)
+
+
+# ---------------------------------------------------------------------------------------------
+# Survivorship diagnostics: how different is the survivor-only universe from the point-in-time one.
+# ---------------------------------------------------------------------------------------------
+
+def survivorship_gap(pit: pd.DataFrame, survivor: pd.DataFrame) -> pd.DataFrame:
+    """Compare two universes month by month. One row per month-end of the point-in-time universe.
+
+    pit and survivor come from build_universe and survivor_only_universe (columns month_end,
+    isin, avg_traded_value). Traded value is the point-in-time universe's average daily traded
+    value in rupees. Columns: n_pit, n_survivor, n_missing (in pit, not in survivor),
+    n_replacements (in survivor, not in pit: next-ranked names pulled in), pct_missing,
+    tv_pit, tv_missing, pct_tv_missing. Percentages run 0 to 100.
+    """
+    survivor_keys = pd.MultiIndex.from_frame(survivor[["month_end", "isin"]])
+    work = pit[["month_end", "isin", "avg_traded_value"]].copy()
+    work["missing"] = ~pd.MultiIndex.from_frame(work[["month_end", "isin"]]).isin(survivor_keys)
+    work["tv_missing"] = work["avg_traded_value"].where(work["missing"], 0.0)
+    gap = work.groupby("month_end").agg(
+        n_pit=("isin", "size"), n_missing=("missing", "sum"),
+        tv_pit=("avg_traded_value", "sum"), tv_missing=("tv_missing", "sum"))
+    gap["n_missing"] = gap["n_missing"].astype(int)
+    gap["n_survivor"] = survivor.groupby("month_end").size().reindex(gap.index).fillna(0).astype(int)
+    gap["n_replacements"] = gap["n_survivor"] - (gap["n_pit"] - gap["n_missing"])
+    gap["pct_missing"] = 100.0 * gap["n_missing"] / gap["n_pit"]
+    gap["pct_tv_missing"] = 100.0 * gap["tv_missing"] / gap["tv_pit"].replace(0.0, np.nan)
+    return gap.reset_index()[GAP_COLUMNS]
+
+
+def vanished_names(panel: pd.DataFrame, universe: pd.DataFrame,
+                   alive_within_days: int = ALIVE_WITHIN_DAYS) -> pd.DataFrame:
+    """One row per ISIN that was ever in the universe: first and last trading date, vanished flag.
+
+    Dates are the first and last day the name appears anywhere in the panel. Vanished means not
+    alive at the end of the data (see alive_isins). It does not say why: a merger, an ISIN
+    change, a move to another series and a real delisting all look the same here.
+    """
+    ever = universe["isin"].unique()
+    span = (panel[panel["isin"].isin(ever)].groupby("isin")["date"]
+            .agg(first_date="min", last_date="max"))
+    span["vanished"] = ~span.index.isin(list(alive_isins(panel, alive_within_days)))
+    return span.reset_index()
+
+
+def survivorship_summary(gap: pd.DataFrame, vanished: pd.DataFrame) -> dict:
+    """The headline numbers for the note: how big the gap is and how many names vanished."""
+    n_names = len(vanished)
+    n_vanished = int(vanished["vanished"].sum())
+    return {
+        "mean_pct_missing": float(gap["pct_missing"].mean()),
+        "max_pct_missing": float(gap["pct_missing"].max()),
+        "mean_pct_tv_missing": float(gap["pct_tv_missing"].mean()),
+        "max_pct_tv_missing": float(gap["pct_tv_missing"].max()),
+        "n_names": n_names,
+        "n_vanished": n_vanished,
+        "pct_vanished": 100.0 * n_vanished / n_names if n_names else float("nan"),
+    }
+
+
+def survivorship_sensitivity(panel: pd.DataFrame, pit: pd.DataFrame,
+                             windows=(1, ALIVE_WITHIN_DAYS, 20), **rules) -> pd.DataFrame:
+    """Repeat the survivorship comparison for several definitions of "alive".
+
+    One row per window in days (1 = traded on the last date only). pit must have been built with
+    the same rules. Shows how much the estimate depends on that judgement choice.
+    """
+    rows = []
+    for window in windows:
+        survivor = survivor_only_universe(panel, alive_within_days=window, **rules)
+        gap = survivorship_gap(pit, survivor)
+        vanished = vanished_names(panel, pit, alive_within_days=window)
+        rows.append({"alive_within_days": window, **survivorship_summary(gap, vanished)})
+    return pd.DataFrame(rows)
