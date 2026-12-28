@@ -17,6 +17,11 @@ def main() -> None:
         print(f"  {key}: {value:,.2f}")
     print("survivorship sensitivity to the definition of alive:")
     print(study.survivorship["sensitivity"].round(2).to_string(index=False))
+    classified = study.isin_links["classified"]
+    print("vanished names by exit type:")
+    print(classified.loc[classified["vanished"], "exit_type"].value_counts().to_string())
+    print("vanished names by year of last trade and exit type:")
+    print(study.isin_links["by_year"].to_string())
 
 
 if __name__ == "__main__":

@@ -376,3 +376,47 @@ def survivorship_sensitivity(panel: pd.DataFrame, pit: pd.DataFrame,
         vanished = vanished_names(panel, pit, alive_within_days=window)
         rows.append({"alive_within_days": window, **survivorship_summary(gap, vanished)})
     return pd.DataFrame(rows)
+
+
+def link_isin_changes(panel: pd.DataFrame, vanished: pd.DataFrame,
+                      max_gap_days: int = 10, max_overlap_days: int = 5) -> pd.DataFrame:
+    """Match each vanished ISIN to a new ISIN with the same symbol that starts trading near its end.
+
+    gap_market_days is the new first date minus the old last date, in market days (negative
+    means the two overlapped). If several ISINs match, the nearest wins. close_ratio is the new
+    first close over the old last close: near 1 for a pure ISIN change, near the split factor if
+    a split came with it. Symbol reuse by an unrelated company is possible but rare inside this
+    window.
+    """
+    days = panel["date"].drop_duplicates().sort_values()
+    position = pd.Series(np.arange(len(days)), index=days.to_numpy())
+    gone = vanished.loc[vanished["vanished"], ["isin", "last_date"]]
+    last = (gone.merge(panel[["isin", "date", "symbol", "close"]],
+                       left_on=["isin", "last_date"], right_on=["isin", "date"])
+            .drop(columns="date")
+            .rename(columns={"isin": "old_isin", "close": "old_close"})
+            .drop_duplicates("old_isin"))
+    first = (panel.loc[panel.groupby("isin")["date"].idxmin(), ["isin", "date", "symbol", "close"]]
+             .rename(columns={"isin": "new_isin", "date": "new_first_date", "close": "new_close"}))
+    pairs = last.merge(first, on="symbol")
+    pairs = pairs[pairs["old_isin"] != pairs["new_isin"]].copy()
+    pairs["gap_market_days"] = (position[pairs["new_first_date"]].to_numpy()
+                                - position[pairs["last_date"]].to_numpy())
+    pairs = pairs[pairs["gap_market_days"].between(-max_overlap_days, max_gap_days)].copy()
+    pairs["close_ratio"] = pairs["new_close"] / pairs["old_close"]
+    pairs["distance"] = pairs["gap_market_days"].abs()
+    pairs = pairs.sort_values(["old_isin", "distance", "new_isin"]).drop_duplicates("old_isin")
+    return pairs[["old_isin", "symbol", "last_date", "new_isin", "new_first_date",
+                  "gap_market_days", "close_ratio"]].reset_index(drop=True)
+
+
+def classify_vanished(vanished: pd.DataFrame, links: pd.DataFrame) -> pd.DataFrame:
+    """Add new_isin and exit_type to the vanished table: alive, isin_change or no_link.
+
+    no_link is not the same as a delisting: mergers and moves to other series land here too.
+    """
+    out = (vanished.merge(links[["old_isin", "new_isin"]], left_on="isin", right_on="old_isin",
+                          how="left").drop(columns="old_isin"))
+    out["exit_type"] = np.where(~out["vanished"], "alive",
+                                np.where(out["new_isin"].notna(), "isin_change", "no_link"))
+    return out

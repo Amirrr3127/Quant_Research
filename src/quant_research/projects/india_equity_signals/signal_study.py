@@ -37,6 +37,7 @@ class SignalStudy:
     returns: pd.DataFrame = field(init=False, repr=False, default=None)
     universe: pd.DataFrame = field(init=False, repr=False, default=None)
     survivorship: dict = field(init=False, repr=False, default=None)
+    isin_links: dict = field(init=False, repr=False, default=None)
     done: list = field(init=False, default_factory=list)
 
     def __post_init__(self):
@@ -201,6 +202,33 @@ class SignalStudy:
         self._log(f"survivorship_report: done {summary}")
         return self.survivorship
 
+    def isin_change_report(self, max_gap_days: int = 10, max_overlap_days: int = 5) -> dict:
+        """Split the vanished names into ISIN changes and the rest. Needs survivorship_report().
+
+        A vanished ISIN counts as an ISIN change if a different ISIN with the same symbol starts
+        trading within max_overlap_days before to max_gap_days after its last trade (market
+        days). Writes isin_links.csv, vanished_classified.csv and vanished_by_year.csv to
+        processed_dir. "no_link" names are not all delistings: mergers and moves to other series
+        cannot be told apart here.
+        """
+        if self.survivorship is None:
+            raise RuntimeError("survivorship_report() must run before isin_change_report()")
+        vanished = self.survivorship["vanished"]
+        links = preprocessing.link_isin_changes(
+            self.prices_raw, vanished, max_gap_days, max_overlap_days)
+        classified = preprocessing.classify_vanished(vanished, links)
+        gone = classified[classified["vanished"]]
+        by_year = (gone.groupby([gone["last_date"].dt.year.rename("year"), "exit_type"])
+                   .size().unstack(fill_value=0))
+        links.to_csv(self.processed_dir / "isin_links.csv", index=False)
+        classified.to_csv(self.processed_dir / "vanished_classified.csv", index=False)
+        by_year.to_csv(self.processed_dir / "vanished_by_year.csv")
+        self.isin_links = {"links": links, "classified": classified, "by_year": by_year}
+        self.done.append("isin_change_report")
+        self._log(f"isin_change_report: {len(links)} of {len(gone)} vanished names "
+                  f"linked to a new ISIN")
+        return self.isin_links
+
     def log_trial(self, signal: str, parameters: dict, result, *,
                   registry_path=trial_registry.DEFAULT_PATH) -> int:
         """Record one signal test in the trial registry and return its id.
@@ -226,5 +254,7 @@ class SignalStudy:
         self.select_universe()
         # 5. Compare that universe with a survivor-only one: CSVs, figure and headline numbers.
         self.survivorship_report()
-        # 6. (week 6) Build the signals, neutralise them, test them.
+        # 6. Of the vanished names, find the ones that only changed ISIN.
+        self.isin_change_report()
+        # 7. (week 6) Build the signals, neutralise them, test them.
         return self
