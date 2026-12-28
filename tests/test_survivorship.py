@@ -211,12 +211,18 @@ def test_sensitivity_has_one_row_per_window_and_a_stricter_window_finds_more_los
 
 # ------------------------------------------------------------------- the plot
 
-def test_plot_has_two_panels_with_two_lines_in_the_first():
+def test_gap_plot_is_one_panel_with_two_lines():
     pit, survivor = hand_frames()
-    gap = pre.survivorship_gap(pit, survivor)
-    fig = plots.plot_survivorship(gap, hand_vanished())
-    assert len(fig.axes) == 2
+    fig = plots.plot_gap(pre.survivorship_gap(pit, survivor))
+    assert len(fig.axes) == 1
     assert len(fig.axes[0].lines) == 2
+
+
+def test_vanished_plot_is_one_panel_of_bars():
+    pit, survivor = hand_frames()
+    fig = plots.plot_vanished(pre.survivorship_gap(pit, survivor), hand_vanished())
+    assert len(fig.axes) == 1
+    assert len(fig.axes[0].lines) == 0
 
 
 def test_plot_counts_vanished_names_per_year_including_years_with_none():
@@ -228,8 +234,8 @@ def test_plot_counts_vanished_names_per_year_including_years_with_none():
         "last_date": pd.to_datetime(["2020-06-18", "2022-03-02", "2022-09-30"]),
         "vanished": [True, True, True],
     })
-    fig = plots.plot_survivorship(gap, vanished)
-    heights = [p.get_height() for p in fig.axes[1].patches]
+    fig = plots.plot_vanished(gap, vanished)
+    heights = [p.get_height() for p in fig.axes[0].patches]
     assert heights == [1, 0, 2]
 
 
@@ -237,17 +243,20 @@ def test_plot_handles_no_vanished_names():
     pit, survivor = hand_frames()
     gap = pre.survivorship_gap(pit, survivor)
     vanished = hand_vanished().iloc[0:0]
-    fig = plots.plot_survivorship(gap, vanished)
-    assert all(p.get_height() == 0 for p in fig.axes[1].patches)
+    fig = plots.plot_vanished(gap, vanished)
+    assert all(p.get_height() == 0 for p in fig.axes[0].patches)
 
 
-def test_plot_saves_a_png_and_creates_the_folder(tmp_path):
+def test_plots_save_png_files_and_create_the_folder(tmp_path):
     pit, survivor = hand_frames()
     gap = pre.survivorship_gap(pit, survivor)
-    path = tmp_path / "figs" / "survivorship.png"
-    plots.plot_survivorship(gap, hand_vanished(), path=path)
-    assert path.exists()
-    assert path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    gap_path = tmp_path / "figs" / "gap.png"
+    vanished_path = tmp_path / "figs" / "vanished.png"
+    plots.plot_gap(gap, path=gap_path)
+    plots.plot_vanished(gap, hand_vanished(), path=vanished_path)
+    for path in (gap_path, vanished_path):
+        assert path.exists()
+        assert path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
 
 
 # ----------------------------------------------- SignalStudy.survivorship_report
@@ -274,7 +283,8 @@ def test_report_writes_three_csvs_and_the_figure(study, panel_factory):
     study.survivorship_report(windows=(1, 10), **RULES)
     for name in ("survivorship_gap", "survivorship_vanished", "survivorship_sensitivity"):
         assert (study.processed_dir / f"{name}.csv").exists()
-    assert (study.figure_dir / "survivorship.png").exists()
+    assert (study.figure_dir / "survivorship_gap.png").exists()
+    assert (study.figure_dir / "survivorship_vanished.png").exists()
     assert "survivorship_report" in study.done
 
 

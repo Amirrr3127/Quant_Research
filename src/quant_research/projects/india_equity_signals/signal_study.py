@@ -168,7 +168,7 @@ class SignalStudy:
         spec). "Alive" means traded within the last ALIVE_WITHIN_DAYS market days. Writes
         survivorship_gap.csv, survivorship_vanished.csv and survivorship_sensitivity.csv to
         processed_dir (the sensitivity file repeats the comparison for each window in
-        windows), and survivorship.png to figure_dir. Stores the tables and the headline
+        windows), and survivorship_gap.png and survivorship_vanished.png to figure_dir. Stores the tables and the headline
         numbers in self.survivorship. Not a trial: nothing here is logged in the registry.
         """
         if self.prices_raw is None:
@@ -191,7 +191,9 @@ class SignalStudy:
         gap.to_csv(self.processed_dir / "survivorship_gap.csv", index=False)
         vanished.to_csv(self.processed_dir / "survivorship_vanished.csv", index=False)
         sensitivity.to_csv(self.processed_dir / "survivorship_sensitivity.csv", index=False)
-        survivorship_plots.plot_survivorship(gap, vanished, self.figure_dir / "survivorship.png")
+        survivorship_plots.plot_gap(gap, self.figure_dir / "survivorship_gap.png")
+        survivorship_plots.plot_vanished(
+            gap, vanished, self.figure_dir / "survivorship_vanished.png")
 
         self.survivorship = {"gap": gap, "vanished": vanished,
                              "sensitivity": sensitivity, "summary": summary}

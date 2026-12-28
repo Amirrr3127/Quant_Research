@@ -1,6 +1,10 @@
 """Figures for the survivorship estimate. Presentation only: every number comes from
 quant_research.common.preprocessing (survivorship_gap and vanished_names).
 
+Two separate figures, one question each:
+  plot_gap       how much of the point-in-time universe a survivor-only list misses over time
+  plot_vanished  how many names stopped trading in each year
+
 Uses matplotlib's Figure directly, not pyplot, so it works without a display (tests, CI).
 """
 from pathlib import Path
@@ -16,7 +20,9 @@ BLUE = "#257de0"    # series 1 of the default categorical palette
 ORANGE = "#f47230"  # series 2
 
 
-def _tidy(ax) -> None:
+def _new_axes() -> tuple[Figure, object]:
+    fig = Figure(figsize=(10, 5), facecolor=SURFACE, layout="constrained")
+    ax = fig.subplots()
     ax.set_facecolor(SURFACE)
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
@@ -25,6 +31,14 @@ def _tidy(ax) -> None:
     ax.tick_params(colors=INK_SOFT, labelsize=9)
     ax.grid(axis="y", color=GRID, linewidth=0.8)
     ax.set_axisbelow(True)
+    return fig, ax
+
+
+def _save(fig: Figure, path) -> None:
+    if path is not None:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(path, dpi=150, facecolor=SURFACE)
 
 
 def _vanished_per_year(gap: pd.DataFrame, vanished: pd.DataFrame) -> pd.Series:
@@ -43,48 +57,36 @@ def _vanished_per_year(gap: pd.DataFrame, vanished: pd.DataFrame) -> pd.Series:
     return gone.dt.year.value_counts().reindex(years, fill_value=0)
 
 
-def plot_survivorship(gap: pd.DataFrame, vanished: pd.DataFrame, path=None) -> Figure:
-    """Two panels. Top: how much of the point-in-time universe a survivor-only list misses, as a
-    share of names and as a share of traded value, at each month-end. Bottom: how many names
-    stopped trading in each year. Saves a PNG if path is given. Returns the Figure.
+def plot_gap(gap: pd.DataFrame, path=None) -> Figure:
+    """What a survivor-only universe leaves out at each month-end, as a share of the names and
+    as a share of the traded value of the point-in-time universe. Saves a PNG if path is given.
     """
-    fig = Figure(figsize=(11, 8), facecolor=SURFACE, layout="constrained")
-    top, bottom = fig.subplots(2, 1)
+    fig, ax = _new_axes()
+    ax.plot(gap["month_end"], gap["pct_missing"], color=BLUE, linewidth=1.8,
+            label="Names missing")
+    ax.plot(gap["month_end"], gap["pct_tv_missing"], color=ORANGE, linewidth=1.8,
+            label="Traded value missing")
+    ax.set_ylim(bottom=0)
+    ax.set_ylabel("% of point-in-time universe", color=INK_SOFT, fontsize=9)
+    ax.set_title("What a survivor-only universe leaves out, at each month-end",
+                 loc="left", color=INK, fontsize=11)
+    # Upper right: the lines are close to zero there, so the legend covers nothing.
+    ax.legend(frameon=False, loc="upper right", fontsize=9, labelcolor=INK)
+    _save(fig, path)
+    return fig
 
-    series = [("pct_missing", "Names missing", BLUE),
-              ("pct_tv_missing", "Traded value missing", ORANGE)]
-    for column, label, color in series:
-        top.plot(gap["month_end"], gap[column], color=color, linewidth=1.8, label=label)
 
-    # Direct labels at the right-hand end; nudge them apart when the two ends are close.
-    last = gap.iloc[-1]
-    higher = max(series, key=lambda s: last[s[0]])
-    close_together = abs(last["pct_missing"] - last["pct_tv_missing"]) < 5
-    for column, label, _ in series:
-        nudge = 0
-        if close_together:
-            nudge = 6 if (column, label, _) == higher else -6
-        top.annotate(label, (gap["month_end"].iloc[-1], last[column]), xytext=(6, nudge),
-                     textcoords="offset points", va="center", fontsize=9, color=INK)
-    start, end = gap["month_end"].min(), gap["month_end"].max()
-    top.set_xlim(start, end + max(end - start, pd.Timedelta(days=30)) * 0.18)
-    top.set_ylim(bottom=0)
-    top.set_ylabel("% of point-in-time universe", color=INK_SOFT, fontsize=9)
-    top.set_title("What a survivor-only universe leaves out, at each month-end",
-                  loc="left", color=INK, fontsize=11)
-    top.legend(frameon=False, loc="upper left", fontsize=9, labelcolor=INK)
-    _tidy(top)
-
+def plot_vanished(gap: pd.DataFrame, vanished: pd.DataFrame, path=None) -> Figure:
+    """Names that stopped trading, by calendar year of their last trade. gap only sets the first
+    year. Saves a PNG if path is given.
+    """
+    fig, ax = _new_axes()
     counts = _vanished_per_year(gap, vanished)
-    bottom.bar(list(counts.index), counts.values, color=BLUE, width=0.7)
-    bottom.set_xticks(list(counts.index))
-    bottom.set_ylabel("names", color=INK_SOFT, fontsize=9)
-    bottom.set_title("Names that stopped trading, by year of their last trade",
-                     loc="left", color=INK, fontsize=11)
-    _tidy(bottom)
-
-    if path is not None:
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(path, dpi=150, facecolor=SURFACE)
+    ax.bar(list(counts.index), counts.values, color=BLUE, width=0.7)
+    ax.set_ylim(0, max(counts.max(), 1) * 1.12)  # headroom so the tallest bar isn't flush
+    ax.set_xticks(list(counts.index))
+    ax.set_ylabel("names", color=INK_SOFT, fontsize=9)
+    ax.set_title("Names that stopped trading, by year of their last trade",
+                 loc="left", color=INK, fontsize=11)
+    _save(fig, path)
     return fig
