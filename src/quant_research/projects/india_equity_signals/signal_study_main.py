@@ -5,6 +5,8 @@ python signal_study_main.py --evaluate   also test the signals on the in-sample 
                                          11 trials in trial_registry/trials.csv, so run it on purpose.
 python signal_study_main.py --infer      Newey-West, Holm, Fama-MacBeth, decay and deciles on the
                                          saved evaluation. Logs nothing.
+python signal_study_main.py --portfolio  three portfolio variants net of costs. Needs cvxpy (the
+                                         QR_FY27 environment). Logs 3 trials, so run it on purpose.
 """
 import sys
 
@@ -37,6 +39,17 @@ def main() -> None:
     cov = study.sector_coverage
     print(f"sector coverage: {cov['rows_classified']:.1%} of universe rows, "
           f"{cov['names_classified']:.1%} of names")
+    if "--portfolio" in sys.argv:
+        out = study.build_portfolios()
+        print("portfolio variants (A equal weight + optimiser, B IC weighted + optimiser, "
+              "C IC weighted + trading rule), baseline costs:")
+        cols = ["variant", "gross_sharpe", "gross_se", "net_sharpe", "net_se", "mean_turnover",
+                "mean_cost_bps", "n_months", "max_violation"]
+        print(out["summary"][cols].round(4).to_string(index=False))
+        print("solver status counts:")
+        print(out["summary"][["variant", "status_counts"]].to_string(index=False))
+        print("net Sharpe of the fixed weights under other cost assumptions:")
+        print(out["cost_grid"].round(3).to_string(index=False))
     if "--infer" in sys.argv:
         study.load_evaluation()
         out = study.infer_signals()

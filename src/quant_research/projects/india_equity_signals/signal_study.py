@@ -5,10 +5,11 @@ with a docstring that says what it reads, what it produces and where it stores t
 The small tested tools live in quant_research.common.preprocessing. This class only orchestrates them.
 """
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from quant_research.common import preprocessing, trial_registry
@@ -54,6 +55,7 @@ class SignalStudy:
     sector_coverage: dict = field(init=False, repr=False, default=None)
     evaluation: dict = field(init=False, repr=False, default=None)
     inference: dict = field(init=False, repr=False, default=None)
+    portfolios: dict = field(init=False, repr=False, default=None)
     done: list = field(init=False, default_factory=list)
 
     def __post_init__(self):
@@ -424,6 +426,119 @@ class SignalStudy:
         self.done.append("evaluate_signals")
         self._log("evaluate_signals: done, 11 trials logged")
         return self.evaluation
+
+    def build_portfolios(self, registry_path=trial_registry.DEFAULT_PATH) -> dict:
+        """Three portfolio variants on the neutralised signals, net of costs, three trials.
+
+        A: equal-weight combination with the one-period optimiser (the benchmark).
+        B: IC-weighted combination with the one-period optimiser.
+        C: IC-weighted combination with the partial-adjustment trading rule.
+        Spec: docs/specs/portfolio.md. Needs neutralise_signals() and uses only in-sample
+        decisions. The simulation starts at the first decision with 24 months of known IC history.
+        Each month needs at least 100 names with every score, a forward return, a volatility,
+        a beta, a sector and 200 days of returns in the last 252. Alphas are
+        ic_scale * monthly volatility * score. The covariance is Ledoit-Wolf on the last 252 days.
+        Logs three trials (the cost grid and the checks are reported, not selected from). Writes
+        portfolio_summary.csv, portfolio_cost_grid.csv, portfolio_monthly.csv and
+        portfolio_weights.parquet to processed_dir. Needs cvxpy.
+        """
+        if self.signals is None or "mom_12_1_n" not in self.signals.columns:
+            raise RuntimeError("neutralise_signals() must run before build_portfolios()")
+        from quant_research.projects.india_equity_signals import portfolio
+
+        low, high = pd.Timestamp(IN_SAMPLE[0]), pd.Timestamp(IN_SAMPLE[1])
+        frame = self.signals[(self.signals["month_end"] >= low)
+                             & (self.signals["month_end"] <= high)].reset_index(drop=True)
+        names = list(signal_features.ORIENTATION)
+        scores = portfolio.signal_scores(frame)
+        ic = pd.DataFrame({name: evaluation.monthly_rank_ic(frame, f"{name}_n", sign=sign)
+                           for name, sign in signal_features.ORIENTATION.items()})
+        mean_ic = portfolio.expanding_ic_mean(ic)
+        equal = pd.Series(1.0 / len(names), index=names)
+        frame["equal_score"] = portfolio.combine(scores, equal)
+        scale = portfolio.ic_scale(evaluation.monthly_rank_ic(frame, "equal_score", sign=1))
+
+        isins = sorted(self.universe["isin"].unique())
+        daily = (self.returns[self.returns["isin"].isin(isins)]
+                 .pivot(index="date", columns="isin", values="ret").sort_index())
+        self._log("build_portfolios: building the monthly inputs")
+        months_equal, months_ic = [], []
+        for d in ic.index:
+            if mean_ic.loc[d].isna().any() or pd.isna(scale.get(d)):
+                continue
+            g = frame[frame["month_end"] == d]
+            sc = scores.loc[g.index]
+            ok = (sc.notna().all(axis=1)
+                  & g[["fwd_ret", "vol_60d", "beta_60d", "avg_traded_value"]].notna().all(axis=1)
+                  & (g["vol_60d"] > 0) & g["sector"].notna())
+            g, sc = g[ok], sc[ok]
+            history = daily.loc[:d].iloc[-252:].reindex(columns=g["isin"])
+            enough = (history.notna().sum() >= 200).to_numpy()
+            g, sc, history = g[enough], sc[enough], history.loc[:, enough]
+            if len(g) < 100:
+                continue
+            cov_daily, _ = portfolio.ledoit_wolf(history.fillna(0.0).to_numpy())
+            sigma_monthly = g["vol_60d"].to_numpy() * np.sqrt(21.0)
+            common = {
+                "date": d, "names": pd.Index(g["isin"]), "cov": cov_daily * 21.0,
+                "beta": g["beta_60d"].to_numpy(), "sector": g["sector"].to_numpy(),
+                "sigma": g["vol_60d"].to_numpy(), "adv": g["avg_traded_value"].to_numpy(),
+                "fwd": g["fwd_ret"].to_numpy(),
+            }
+            weights = portfolio.combination_weights(mean_ic.loc[d])
+            for months, w in ((months_equal, equal), (months_ic, weights)):
+                alpha = scale[d] * sigma_monthly * portfolio.combine(sc, w).to_numpy()
+                months.append(portfolio.MonthData(alpha=alpha, **common))
+        if not months_ic:
+            raise ValueError("no in-sample month has enough data for the portfolio simulation")
+
+        plans = {"A": ("equal", "optimiser", months_equal), "B": ("ic", "optimiser", months_ic),
+                 "C": ("ic", "rule", months_ic)}
+        results = {v: portfolio.run_backtest(months, method)
+                   for v, (_, method, months) in plans.items()}
+        limits = asdict(portfolio.Limits())
+
+        rows, monthly, weights_long = [], [], []
+        for variant, (combination, method, months) in plans.items():
+            result = results[variant]
+            table = result.table
+            gross = evaluation.sharpe_with_se(table["gross"])
+            net = evaluation.sharpe_with_se(table["net"])
+            rows.append({
+                "variant": variant, "combination": combination, "method": method,
+                "gross_sharpe": gross["sharpe"], "gross_se": gross["se"],
+                "net_sharpe": net["sharpe"], "net_se": net["se"],
+                "mean_turnover": table["turnover"].mean(),
+                "mean_cost_bps": table["cost"].mean() * 1e4, "n_months": len(table),
+                "max_violation": table["max_violation"].max(),
+                "status_counts": table["status"].value_counts().to_dict(),
+            })
+            monthly.append(table.reset_index().assign(variant=variant))
+            for month, w in zip(months, result.weights):
+                weights_long.append(pd.DataFrame({"variant": variant, "month_end": month.date,
+                                                  "isin": w.index, "weight": w.to_numpy()}))
+            self.log_trial(f"portfolio_{variant}", {
+                "combination": combination, "method": method, "limits": limits,
+                "spread_bps": portfolio.SPREAD_BPS, "impact": portfolio.IMPACT,
+                "capital": portfolio.CAPITAL,
+                "decisions": [str(IN_SAMPLE[0]), str(IN_SAMPLE[1])],
+            }, {"net_sharpe": net["sharpe"], "gross_sharpe": gross["sharpe"],
+                "n_months": len(table)}, registry_path=registry_path)
+
+        summary = pd.DataFrame(rows)
+        grid = pd.concat([portfolio.reprice(results[v], plans[v][2]).assign(variant=v)
+                          for v in ("B", "C")], ignore_index=True)
+        monthly = pd.concat(monthly, ignore_index=True)
+        weights_long = pd.concat(weights_long, ignore_index=True)
+        summary.to_csv(self.processed_dir / "portfolio_summary.csv", index=False)
+        grid.to_csv(self.processed_dir / "portfolio_cost_grid.csv", index=False)
+        monthly.to_csv(self.processed_dir / "portfolio_monthly.csv", index=False)
+        weights_long.to_parquet(self._path("portfolio_weights"), index=False)
+        self.portfolios = {"summary": summary, "cost_grid": grid, "monthly": monthly,
+                           "weights": weights_long}
+        self.done.append("build_portfolios")
+        self._log("build_portfolios: done, 3 trials logged")
+        return self.portfolios
 
     def load_evaluation(self) -> dict:
         """Read the monthly IC table that evaluate_signals saved, without testing anything again.
