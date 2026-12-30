@@ -404,3 +404,30 @@ def test_repricing_fixed_weights_under_a_cost_grid_changes_only_the_cost():
     worse = grid[(grid["spread_bps"] == 20) & (grid["impact"] == 1.5)].iloc[0]
     best = grid[(grid["spread_bps"] == 5) & (grid["impact"] == 0.5)].iloc[0]
     assert worse["mean_cost_bps"] > base["mean_cost_bps"] > best["mean_cost_bps"]
+
+
+# ------------------------------------------------------ trading rate override
+
+def test_the_rate_override_sets_the_blend_fraction_directly():
+    month = make_months(1)[0]
+    limits = pm.Limits()
+    opposite = replace(month, alpha=-month.alpha)
+    w0 = pm.solve_aim(opposite, limits)
+    aim = pm.solve_aim(month, limits)
+    w = pm.trade_partway(month, w0, limits, multiplier=1.0, rate=0.25)
+    assert w == pytest.approx(w0 + 0.25 * (aim - w0), abs=1e-5)
+
+
+def test_the_rate_is_independent_of_the_cost_charged():
+    months = make_months(5)
+    by_rate = pm.run_backtest(months, "rule", rate=0.25)               # costs at baseline
+    by_multiplier = pm.run_backtest(months, "rule", multiplier=3.0)    # rate 1/(1+3), costs times 3
+    for a, b in zip(by_rate.weights, by_multiplier.weights):
+        assert a.to_numpy() == pytest.approx(b.to_numpy(), abs=1e-5)
+    assert by_multiplier.table["cost"].to_numpy() == pytest.approx(
+        3.0 * by_rate.table["cost"].to_numpy(), rel=1e-4)
+
+
+def test_a_rate_only_makes_sense_for_the_trading_rule():
+    with pytest.raises(ValueError):
+        pm.run_backtest(make_months(2), "optimiser", rate=0.25)

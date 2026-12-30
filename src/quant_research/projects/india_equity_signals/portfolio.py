@@ -256,20 +256,24 @@ def _project(month: MonthData, target, limits: Limits) -> np.ndarray:
     return w.value if _solve(problem) else target
 
 
-def _trade_partway(month: MonthData, w0, limits: Limits, multiplier: float) -> tuple:
+def _trade_partway(month: MonthData, w0, limits: Limits, multiplier: float,
+                   rate=None) -> tuple:
     aim, status = _solve_aim(month, limits)
     if status != "optimal":
         return np.asarray(w0, dtype=float).copy(), status
     w0 = np.asarray(w0, dtype=float)
-    blend = w0 + trading_rate(multiplier) * (aim - w0)
+    share = trading_rate(multiplier) if rate is None else rate
+    blend = w0 + share * (aim - w0)
     return _project(month, blend, limits), "optimal"
 
 
-def trade_partway(month: MonthData, w0, limits: Limits, multiplier: float = 1.0) -> np.ndarray:
-    """Move from w0 toward the aim portfolio by trading_rate(multiplier) of the distance, then
-    project onto the constraints (the blend of two feasible portfolios already is feasible,
-    but names that left the universe can break that for w0)."""
-    return _trade_partway(month, w0, limits, multiplier)[0]
+def trade_partway(month: MonthData, w0, limits: Limits, multiplier: float = 1.0,
+                  rate=None) -> np.ndarray:
+    """Move from w0 toward the aim portfolio by trading_rate(multiplier) of the distance (or by
+    rate, if given, independent of the cost level), then project onto the constraints (the blend
+    of two feasible portfolios already is feasible, but names that left the universe can break
+    that for w0)."""
+    return _trade_partway(month, w0, limits, multiplier, rate)[0]
 
 
 # ----------------------------------------------------------------------- backtest
@@ -298,10 +302,13 @@ def _month_cost(trade, **cost):
 
 def run_backtest(months, method: str, limits: Limits = None, multiplier: float = 1.0,
                  spread_bps: float = SPREAD_BPS, impact: float = IMPACT,
-                 capital: float = CAPITAL) -> BacktestResult:
+                 capital: float = CAPITAL, rate=None) -> BacktestResult:
     """Walk through the months in order with either the one-period optimiser ("optimiser") or
     the partial-adjustment rule ("rule"). Each month starts from the previous month's weights,
-    with names that left the universe closed (and charged)."""
+    with names that left the universe closed (and charged). rate fixes the share of the way to
+    the aim that the rule trades, whatever the cost level; it applies to the rule only."""
+    if rate is not None and method != "rule":
+        raise ValueError("rate only applies to the trading rule")
     limits = Limits() if limits is None else limits
     cost_args = {"spread_bps": spread_bps, "impact": impact, "capital": capital}
     weights, statuses = [], []
@@ -312,7 +319,7 @@ def run_backtest(months, method: str, limits: Limits = None, multiplier: float =
             w, status = solve_one_period(month, w0, limits, multiplier, first=(k == 0),
                                          **cost_args)
         elif method == "rule":
-            w, status = _trade_partway(month, w0, limits, multiplier)
+            w, status = _trade_partway(month, w0, limits, multiplier, rate)
         else:
             raise ValueError(f"unknown method {method!r}")
         previous = pd.Series(w, index=month.names)

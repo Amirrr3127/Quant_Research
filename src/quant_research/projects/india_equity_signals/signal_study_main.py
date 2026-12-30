@@ -7,6 +7,9 @@ python signal_study_main.py --infer      Newey-West, Holm, Fama-MacBeth, decay a
                                          saved evaluation. Logs nothing.
 python signal_study_main.py --portfolio  three portfolio variants net of costs. Needs cvxpy (the
                                          QR_FY27 environment). Logs 3 trials, so run it on purpose.
+python signal_study_main.py --validate   week 9 checks on the saved portfolios: audit, deflated
+                                         Sharpe, PBO, stability. Needs cvxpy. Logs 2 trials (the
+                                         sensitivity cells), so run it on purpose.
 """
 import sys
 
@@ -39,6 +42,28 @@ def main() -> None:
     cov = study.sector_coverage
     print(f"sector coverage: {cov['rows_classified']:.1%} of universe rows, "
           f"{cov['names_classified']:.1%} of names")
+    if "--validate" in sys.argv:
+        study.load_portfolios()
+        out = study.run_validation()
+        n_leaks = int(out["audit"]["leaks"].sum())
+        print(f"walk-forward audit: {len(out['audit'])} decisions, {n_leaks} leaks")
+        print("deflated Sharpe ratio (annualised Sharpe with standard error; n_trials from the "
+              "registry):")
+        cols = ["strategy", "annual_sharpe", "se", "n_trials", "sr0", "dsr", "dsr_observed_v",
+                "passes_095"]
+        print(out["dsr"][cols].round(4).to_string(index=False))
+        pbo = out["pbo"]
+        print(f"probability of backtest overfitting: {pbo['pbo']:.3f} over {pbo['n_candidates']} "
+              f"candidates, {pbo['n_splits']} splits, median logit {pbo['median_logit']:.3f}, "
+              f"out-of-sample slope {pbo['oos_slope']:.3f}")
+        print("Sharpe differences (annualised):")
+        print(out["sharpe_differences"].round(4).to_string(index=False))
+        print("folds (annualised net Sharpe with standard error):")
+        print(out["folds"].round(3).to_string(index=False))
+        print("sensitivity cells next to their baselines:")
+        print(out["sensitivity"].round(4).to_string(index=False))
+        print("mean IC in the first and second half of the in-sample months:")
+        print(out["ic_halves"].round(4).to_string(index=False))
     if "--portfolio" in sys.argv:
         out = study.build_portfolios()
         print("portfolio variants (A equal weight + optimiser, B IC weighted + optimiser, "

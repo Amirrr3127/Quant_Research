@@ -56,6 +56,7 @@ class SignalStudy:
     evaluation: dict = field(init=False, repr=False, default=None)
     inference: dict = field(init=False, repr=False, default=None)
     portfolios: dict = field(init=False, repr=False, default=None)
+    validation: dict = field(init=False, repr=False, default=None)
     done: list = field(init=False, default_factory=list)
 
     def __post_init__(self):
@@ -427,23 +428,14 @@ class SignalStudy:
         self._log("evaluate_signals: done, 11 trials logged")
         return self.evaluation
 
-    def build_portfolios(self, registry_path=trial_registry.DEFAULT_PATH) -> dict:
-        """Three portfolio variants on the neutralised signals, net of costs, three trials.
+    def _portfolio_months(self) -> tuple:
+        """The monthly inputs of the portfolio simulation, with no trial logged.
 
-        A: equal-weight combination with the one-period optimiser (the benchmark).
-        B: IC-weighted combination with the one-period optimiser.
-        C: IC-weighted combination with the partial-adjustment trading rule.
-        Spec: docs/specs/portfolio.md. Needs neutralise_signals() and uses only in-sample
-        decisions. The simulation starts at the first decision with 24 months of known IC history.
-        Each month needs at least 100 names with every score, a forward return, a volatility,
-        a beta, a sector and 200 days of returns in the last 252. Alphas are
-        ic_scale * monthly volatility * score. The covariance is Ledoit-Wolf on the last 252 days.
-        Logs three trials (the cost grid and the checks are reported, not selected from). Writes
-        portfolio_summary.csv, portfolio_cost_grid.csv, portfolio_monthly.csv and
-        portfolio_weights.parquet to processed_dir. Needs cvxpy.
+        Returns the in-sample signal frame, and the MonthData lists for the equal-weight and the
+        IC-weighted combinations. See build_portfolios for what each month needs.
         """
         if self.signals is None or "mom_12_1_n" not in self.signals.columns:
-            raise RuntimeError("neutralise_signals() must run before build_portfolios()")
+            raise RuntimeError("neutralise_signals() must run before the portfolio steps")
         from quant_research.projects.india_equity_signals import portfolio
 
         low, high = pd.Timestamp(IN_SAMPLE[0]), pd.Timestamp(IN_SAMPLE[1])
@@ -461,7 +453,7 @@ class SignalStudy:
         isins = sorted(self.universe["isin"].unique())
         daily = (self.returns[self.returns["isin"].isin(isins)]
                  .pivot(index="date", columns="isin", values="ret").sort_index())
-        self._log("build_portfolios: building the monthly inputs")
+        self._log("portfolio: building the monthly inputs")
         months_equal, months_ic = [], []
         for d in ic.index:
             if mean_ic.loc[d].isna().any() or pd.isna(scale.get(d)):
@@ -491,7 +483,26 @@ class SignalStudy:
                 months.append(portfolio.MonthData(alpha=alpha, **common))
         if not months_ic:
             raise ValueError("no in-sample month has enough data for the portfolio simulation")
+        return frame, months_equal, months_ic
 
+    def build_portfolios(self, registry_path=trial_registry.DEFAULT_PATH) -> dict:
+        """Three portfolio variants on the neutralised signals, net of costs, three trials.
+
+        A: equal-weight combination with the one-period optimiser (the benchmark).
+        B: IC-weighted combination with the one-period optimiser.
+        C: IC-weighted combination with the partial-adjustment trading rule.
+        Spec: docs/specs/portfolio.md. Needs neutralise_signals() and uses only in-sample
+        decisions. The simulation starts at the first decision with 24 months of known IC history.
+        Each month needs at least 100 names with every score, a forward return, a volatility,
+        a beta, a sector and 200 days of returns in the last 252. Alphas are
+        ic_scale * monthly volatility * score. The covariance is Ledoit-Wolf on the last 252 days.
+        Logs three trials (the cost grid and the checks are reported, not selected from). Writes
+        portfolio_summary.csv, portfolio_cost_grid.csv, portfolio_monthly.csv and
+        portfolio_weights.parquet to processed_dir. Needs cvxpy.
+        """
+        from quant_research.projects.india_equity_signals import portfolio
+
+        _, months_equal, months_ic = self._portfolio_months()
         plans = {"A": ("equal", "optimiser", months_equal), "B": ("ic", "optimiser", months_ic),
                  "C": ("ic", "rule", months_ic)}
         results = {v: portfolio.run_backtest(months, method)
@@ -539,6 +550,154 @@ class SignalStudy:
         self.done.append("build_portfolios")
         self._log("build_portfolios: done, 3 trials logged")
         return self.portfolios
+
+    def load_portfolios(self) -> dict:
+        """Read the monthly portfolio table that build_portfolios saved, without running it again.
+
+        build_portfolios logs trials every time it runs, so a later session loads its saved
+        result. Sets self.portfolios to a dict holding monthly only.
+        """
+        path = self.processed_dir / "portfolio_monthly.csv"
+        if not path.exists():
+            raise FileNotFoundError(f"{path} not found: build_portfolios() has not been run")
+        self.portfolios = {"monthly": pd.read_csv(path, parse_dates=["date"])}
+        return self.portfolios
+
+    def run_validation(self, registry_path=trial_registry.DEFAULT_PATH) -> dict:
+        """The week 9 checks on the portfolio results (spec: docs/specs/validation.md).
+
+        Needs neutralise_signals() and build_portfolios() or load_portfolios(). Runs two new
+        sensitivity cells and logs them as trials before anything else is read: B with a 1%
+        position cap and C with a trading rate of 0.25. Then, on the in-sample portfolio months:
+        the walk-forward audit and fold report, the deflated Sharpe ratio (trial count from the
+        registry), the probability of backtest overfitting over every trial with a return
+        series, Sharpe differences, sub-period and regime reports, mean IC in each half of the
+        sample, and the sensitivity cells beside their baselines. Nothing is adopted from the
+        cells. Writes validation_*.csv to processed_dir. Needs cvxpy.
+        """
+        if self.portfolios is None or "monthly" not in self.portfolios:
+            raise RuntimeError("build_portfolios() or load_portfolios() must run before "
+                               "run_validation()")
+        from quant_research.projects.india_equity_signals import portfolio, validation
+
+        frame, _, months_ic = self._portfolio_months()
+        monthly = self.portfolios["monthly"]
+        net = monthly.pivot(index="date", columns="variant", values="net")
+        index = net.index
+        if not pd.DatetimeIndex([m.date for m in months_ic]).equals(index):
+            raise ValueError("the saved portfolio months differ from the months rebuilt now")
+        high = pd.Timestamp(IN_SAMPLE[1])
+
+        # 1. the two sensitivity cells: run, then log both before reading anything
+        self._log("run_validation: running the two sensitivity cells")
+        cells = {
+            "B_cap1": ("optimiser", {"limits": portfolio.Limits(cap=0.01)},
+                       {"base": "B", "change": "position cap 1% instead of 2%"}),
+            "C_rate025": ("rule", {"rate": 0.25},
+                          {"base": "C", "change": "trading rate 0.25 instead of 0.5"}),
+        }
+        cell_results = {}
+        for name, (method, kwargs, note) in cells.items():
+            result = portfolio.run_backtest(months_ic, method, **kwargs)
+            cell_results[name] = result.table
+            gross = evaluation.sharpe_with_se(result.table["gross"])
+            net_sr = evaluation.sharpe_with_se(result.table["net"])
+            self.log_trial(f"portfolio_{name}", {
+                **note, "method": method, "limits": asdict(kwargs.get("limits", portfolio.Limits())),
+                "rate": kwargs.get("rate"), "decisions": [str(IN_SAMPLE[0]), str(IN_SAMPLE[1])],
+            }, {"net_sharpe": net_sr["sharpe"], "gross_sharpe": gross["sharpe"],
+                "n_months": len(result.table)}, registry_path=registry_path)
+
+        # 2. monthly return series of every trial that has one
+        series = {v: net[v] for v in ("A", "B", "C")}
+        series.update({name: table["net"] for name, table in cell_results.items()})
+        for name, sign in signal_features.ORIENTATION.items():
+            series[f"ls_{name}_raw"] = evaluation.long_short_returns(frame, name)
+            series[f"ls_{name}_neutral"] = evaluation.long_short_returns(
+                frame, f"{name}_n", sign=sign)
+        ls_mom = series["ls_mom_12_1_raw"]
+        daily_ls = evaluation.daily_long_short(self.returns, frame, "mom_12_1")
+        series["H6"] = evaluation.vol_scaled_weights(daily_ls, ls_mom.index) * ls_mom
+        candidates = pd.DataFrame({k: v.reindex(index) for k, v in series.items()})
+        candidates = candidates.dropna(axis=1)
+
+        # 3. the audit and the fold report
+        isins = sorted(self.universe["isin"].unique())
+        daily = (self.returns[self.returns["isin"].isin(isins)]
+                 .pivot(index="date", columns="isin", values="ret").sort_index())
+        audit = validation.audit_estimation(index, lag=portfolio.IC_LAG, calendar=daily.index)
+        validation.assert_embargo(audit)
+        folds = validation.fold_report(candidates[["A", "B", "C"]])
+
+        # 4. deflated Sharpe ratio, with the trial count from the registry
+        monthly_sharpes = (candidates.mean() / candidates.std()).tolist()
+        rows = []
+        for name in ("A", "B", "C", "ls_mom_12_1_neutral"):
+            null_v = validation.deflated_sharpe_registry(candidates[name], registry_path)
+            seen_v = validation.deflated_sharpe_registry(
+                candidates[name], registry_path, trial_sharpes=monthly_sharpes)
+            annual = evaluation.sharpe_with_se(candidates[name])
+            rows.append({"strategy": name, "monthly_sharpe": null_v["sr"],
+                         "annual_sharpe": annual["sharpe"], "se": annual["se"],
+                         "n_trials": null_v["n_trials"], "sr0": null_v["sr0"],
+                         "dsr": null_v["dsr"], "sr0_observed_v": seen_v["sr0"],
+                         "dsr_observed_v": seen_v["dsr"], "passes_095": null_v["dsr"] > 0.95})
+        dsr = pd.DataFrame(rows)
+
+        # 5. probability of backtest overfitting over all candidates
+        overfit = validation.pbo(candidates)
+        logits = overfit.pop("logits")
+        overfit["n_candidates"] = candidates.shape[1]
+
+        # 6. Sharpe differences, sub-periods, regimes, IC in each half
+        differences = pd.DataFrame([
+            {"comparison": "A_vs_B", **validation.sharpe_difference(net["A"], net["B"])},
+            {"comparison": "B_vs_C", **validation.sharpe_difference(net["B"], net["C"])},
+        ])
+        reported = candidates[["A", "B", "C", "ls_mom_12_1_raw"]]
+        subperiods = validation.subperiod_report(reported)
+        market = signal_features.market_returns(daily, self.universe)
+        labels = validation.regime_labels(market, evaluation.monthly_market_returns(market),
+                                          index, in_sample_end=high)
+        regimes = validation.regime_report(reported, labels)
+        halves = pd.DataFrame([
+            {"signal": name, **validation.ic_halves(
+                evaluation.monthly_rank_ic(frame, f"{name}_n", sign=sign))}
+            for name, sign in signal_features.ORIENTATION.items()])
+
+        # 7. the sensitivity cells beside their baselines
+        sens_rows = []
+        for cell, base, table in (("B", "B", monthly[monthly["variant"] == "B"]),
+                                  ("B_cap1", "B", cell_results["B_cap1"]),
+                                  ("C", "C", monthly[monthly["variant"] == "C"]),
+                                  ("C_rate025", "C", cell_results["C_rate025"])):
+            gross = evaluation.sharpe_with_se(table["gross"])
+            net_sr = evaluation.sharpe_with_se(table["net"])
+            sens_rows.append({"cell": cell, "baseline": base, "gross_sharpe": gross["sharpe"],
+                              "net_sharpe": net_sr["sharpe"], "net_se": net_sr["se"],
+                              "mean_turnover": table["turnover"].mean(),
+                              "mean_cost_bps": table["cost"].mean() * 1e4})
+        sensitivity = pd.DataFrame(sens_rows)
+
+        self.validation = {
+            "audit": audit, "folds": folds, "dsr": dsr, "pbo": overfit, "pbo_logits": logits,
+            "sharpe_differences": differences, "subperiods": subperiods, "regimes": regimes,
+            "ic_halves": halves, "sensitivity": sensitivity, "candidates": candidates,
+        }
+        out = self.processed_dir
+        audit.to_csv(out / "validation_audit.csv", index=False)
+        folds.to_csv(out / "validation_folds.csv", index=False)
+        dsr.to_csv(out / "validation_dsr.csv", index=False)
+        pd.DataFrame([overfit]).to_csv(out / "validation_pbo.csv", index=False)
+        logits.rename("logit").to_csv(out / "validation_pbo_logits.csv", index=False)
+        differences.to_csv(out / "validation_sharpe_differences.csv", index=False)
+        subperiods.to_csv(out / "validation_subperiods.csv", index=False)
+        regimes.to_csv(out / "validation_regimes.csv", index=False)
+        halves.to_csv(out / "validation_ic_halves.csv", index=False)
+        sensitivity.to_csv(out / "validation_sensitivity.csv", index=False)
+        self.done.append("run_validation")
+        self._log("run_validation: done, 2 trials logged")
+        return self.validation
 
     def load_evaluation(self) -> dict:
         """Read the monthly IC table that evaluate_signals saved, without testing anything again.
