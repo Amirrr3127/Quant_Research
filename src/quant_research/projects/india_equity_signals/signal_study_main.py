@@ -1,4 +1,11 @@
-"""Run the India equity signals study. No logic here: build the object, run it, report."""
+"""Run the India equity signals study. No logic here: build the object, run it, report.
+
+python signal_study_main.py              data layer, survivorship, signals and neutralisation
+python signal_study_main.py --evaluate   also test the signals on the in-sample window. This logs
+                                         11 trials in trial_registry/trials.csv, so run it on purpose.
+"""
+import sys
+
 from quant_research.projects.india_equity_signals.signal_study import SignalStudy
 
 
@@ -24,6 +31,18 @@ def main() -> None:
     vanished = study.survivorship["vanished"]
     print(f"names still vanished after linking: {int(vanished['vanished'].sum())} "
           f"of {len(vanished)} ever in the universe")
+    print(f"signals: {len(study.signals):,} rows over {study.signals['month_end'].nunique()} month-ends")
+    cov = study.sector_coverage
+    print(f"sector coverage: {cov['rows_classified']:.1%} of universe rows, "
+          f"{cov['names_classified']:.1%} of names")
+    if "--evaluate" in sys.argv:
+        out = study.evaluate_signals()
+        print("in-sample rank IC (oriented, so positive means it works as hypothesised):")
+        print(out["ic_summary"].round(4).to_string(index=False))
+        print("H1 against H6 (Sharpe ratios are annualised, with standard errors):")
+        print(out["h6_vs_h1"].round(4).to_string(index=False))
+        print("worst H1 months:")
+        print(out["crash_months"].round(4).to_string(index=False))
 
 
 if __name__ == "__main__":

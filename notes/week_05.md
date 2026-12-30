@@ -1,7 +1,7 @@
 # Week 5 note: research design and data layer
 
 ## What I built
-- **Research process:** a hypothesis log for six signals, written before any returns were looked at. A trial registry, `log_trial`, records every signal run on the in-sample window only (2013-01-31 to 2024-11-29). The holdout starts 2024-12-01 and is untouched.
+- **Research process:** a hypothesis log for six signals, written before any returns were looked at. A trial registry, `log_trial`, records every signal run on the in-sample window only (decision dates 2013-01-31 to 2024-10-31). The holdout starts 2024-12-01 and is untouched, and the 2024-11-29 decision is an embargo month used by neither.
 - **Data layer:** NSE daily files, 2012-01-02 to 2026-12-04, in both file formats. That's 6.59M rows of EQ and BE series across 4,426 ISINs. It has a quality suite, split and bonus detection, and a point-in-time universe: top 250 by 126-day average traded value, price of at least Rs 10, 252 days of history, and traded in the last 10 days. There are 168 month-ends, the first on 2013-01-31.
 - **Company panel:** an ISIN change (often caused by a split) gives a company a new ISIN. I match a vanished ISIN to a new one with the same symbol that starts trading next to its last day. That gave 505 links: 285 pure ISIN changes, 217 splits that came with a new ISIN, and 3 left for review. They merge 3,968 equity ISINs into 3,466 companies, and the 217 splits are adjusted using each link's close ratio. Fund and ETF ISINs (458, prefix INF) are left out. Adjustment, the universe and the survivorship estimate all run on this panel.
 - **Survivorship estimate:** the point-in-time universe compared with a survivor-only one at every month-end (`docs/figures/survivorship_gap.png`, `survivorship_vanished.png`).

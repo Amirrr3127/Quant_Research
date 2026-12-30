@@ -251,7 +251,7 @@ def test_survivorship_still_counts_an_unmerged_review_link_as_vanished(study, pa
 def test_run_calls_the_steps_in_order(study, monkeypatch):
     calls = []
     steps = ["load_raw_prices", "flag_quality", "link_companies", "adjust_prices",
-             "select_universe", "survivorship_report"]
+             "select_universe", "survivorship_report", "build_signals", "neutralise_signals"]
     for name in steps:
         monkeypatch.setattr(study, name, lambda n=name: calls.append(n))
     assert study.run() is study

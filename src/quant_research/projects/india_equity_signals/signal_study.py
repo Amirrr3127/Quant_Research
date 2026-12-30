@@ -12,10 +12,19 @@ from pathlib import Path
 import pandas as pd
 
 from quant_research.common import preprocessing, trial_registry
+from quant_research.projects.india_equity_signals import evaluation, neutralise
+from quant_research.projects.india_equity_signals import signals as signal_features
 
 ROOT = Path(__file__).resolve().parents[4]
 FORMAT_FOLDER = {"old": "old", "udiff": "udiff"}
-IN_SAMPLE = (date(2013, 1, 31), date(2024, 11, 29))
+# The NSE Nifty 500 constituent list (niftyindices.com), the source of sectors.
+SECTOR_FILE = ROOT / "data" / "raw" / "nifty500" / "ind_nifty500list.csv"
+# Signals are computed up to this month-end (complete months only, see docs/specs/signals.md).
+LAST_DECISION = date(2026, 11, 30)
+# First and last in-sample decision dates. The last one is 2024-10-31, not 2024-11-29: the forward
+# return of a 2024-11-29 decision runs to about 2025-01-02, inside the untouched final period.
+# The 2024-11-29 decision is left out of both the in-sample and the holdout (an embargo month).
+IN_SAMPLE = (date(2013, 1, 31), date(2024, 10, 31))
 HOLDOUT_START = date(2024, 12, 1)  # nothing from here on is used until the final test
 
 
@@ -41,6 +50,9 @@ class SignalStudy:
     company_links: pd.DataFrame = field(init=False, repr=False, default=None)
     company_panel: pd.DataFrame = field(init=False, repr=False, default=None)
     company_actions: pd.DataFrame = field(init=False, repr=False, default=None)
+    signals: pd.DataFrame = field(init=False, repr=False, default=None)
+    sector_coverage: dict = field(init=False, repr=False, default=None)
+    evaluation: dict = field(init=False, repr=False, default=None)
     done: list = field(init=False, default_factory=list)
 
     def __post_init__(self):
@@ -284,6 +296,134 @@ class SignalStudy:
                   f"linked to a new ISIN")
         return self.isin_links
 
+    def build_signals(self, **kwargs) -> pd.DataFrame:
+        """Compute H1 to H5 for every name in the universe at each month-end, plus the forward return.
+
+        Needs adjust_prices() and select_universe(). Uses the company panel's adjusted returns and
+        the universe, and stops at LAST_DECISION. Stores the table in self.signals (month_end,
+        isin, avg_traded_value, mom_12_1, rev_1m, vol_60d, beta_60d, ivol_60d, fwd_ret) and in
+        data/processed/signals.parquet. Computing signals is not a trial; testing them is, and
+        evaluate_signals logs those. kwargs go to signals.build_signal_frame.
+        """
+        if self.returns is None or self.universe is None:
+            raise RuntimeError("adjust_prices() and select_universe() must run before build_signals()")
+        self._log("build_signals: computing H1 to H5 and forward returns")
+        self.signals = signal_features.build_signal_frame(
+            self.returns, self.universe, last_decision=LAST_DECISION, **kwargs)
+        self.signals.to_parquet(self._path("signals"), index=False)
+        self.done.append("build_signals")
+        self._log(f"build_signals: done, {len(self.signals):,} rows over "
+                  f"{self.signals['month_end'].nunique()} month-ends")
+        return self.signals
+
+    def neutralise_signals(self, sector_file=SECTOR_FILE) -> pd.DataFrame:
+        """Add sectors and neutralised signals (name_n) to self.signals.
+
+        Each month, each signal is regressed on beta, log size (log of average traded value) and
+        sector dummies, and the residual is kept; the beta signal skips beta. Sectors come from the
+        Nifty 500 list and are a current snapshot, so names outside it (mostly names that later
+        vanished) are Unclassified. Writes sector_coverage.csv and sector_coverage_by_year.csv to
+        processed_dir.
+        """
+        if self.signals is None:
+            raise RuntimeError("build_signals() must run before neutralise_signals()")
+        path = Path(sector_file)
+        if not path.exists():
+            raise FileNotFoundError(f"sector file not found: {path}. Download the Nifty 500 "
+                                    "constituent list (see docs/specs/signals.md).")
+        company = neutralise.company_sectors(self._need_company_panel(),
+                                             neutralise.load_sectors(path))
+        coverage = neutralise.sector_coverage(self.universe, company)
+        frame = self.signals.drop(columns=["sector"], errors="ignore").merge(
+            company, on="isin", how="left")
+        frame["sector"] = frame["sector"].fillna(neutralise.UNCLASSIFIED)
+        self.signals = neutralise.neutralise_signals(frame)
+        self.signals.to_parquet(self._path("signals"), index=False)
+        self.sector_coverage = coverage
+        pd.DataFrame([{k: v for k, v in coverage.items() if k != "by_year"}]).to_csv(
+            self.processed_dir / "sector_coverage.csv", index=False)
+        coverage["by_year"].rename("share_classified").rename_axis("year").to_csv(
+            self.processed_dir / "sector_coverage_by_year.csv")
+        self.done.append("neutralise_signals")
+        self._log(f"neutralise_signals: done, {coverage['rows_classified']:.0%} of universe rows "
+                  f"and {coverage['names_classified']:.0%} of names have a sector")
+        return self.signals
+
+    def evaluate_signals(self, registry_path=trial_registry.DEFAULT_PATH) -> dict:
+        """Test every signal on the in-sample decisions and log each test in the trial registry.
+
+        Needs neutralise_signals(). Per signal: the monthly rank IC raw and neutralised. H1's
+        long-short decile portfolio gives the crash-month table and, with H6's volatility
+        scaling, the Sharpe comparison; both use the raw H1 ranking. Only decision dates from
+        IN_SAMPLE are used. Logs 11 trials: five signals raw, five neutralised and H6. Running
+        this again logs them again, so run it deliberately, not as part of run(). Writes
+        signal_ic_monthly.csv, signal_ic_summary.csv, h1_crash_months.csv and h6_vs_h1.csv.
+        """
+        if self.signals is None or "mom_12_1_n" not in self.signals.columns:
+            raise RuntimeError("neutralise_signals() must run before evaluate_signals()")
+        low, high = pd.Timestamp(IN_SAMPLE[0]), pd.Timestamp(IN_SAMPLE[1])
+        frame = self.signals[(self.signals["month_end"] >= low)
+                             & (self.signals["month_end"] <= high)]
+
+        monthly, rows = [], []
+        for name, sign in signal_features.ORIENTATION.items():
+            raw = evaluation.monthly_rank_ic(frame, name)
+            neutral = evaluation.monthly_rank_ic(frame, f"{name}_n", sign=sign)
+            monthly.append(pd.DataFrame({"month_end": raw.index, "signal": name,
+                                         "ic_raw": raw.to_numpy(),
+                                         "ic_neutral": neutral.to_numpy()}))
+            rows.append({
+                "signal": name, "n_months": int(neutral.notna().sum()),
+                "mean_ic_raw": raw.mean(), "mean_ic_neutral": neutral.mean(),
+                "std_ic_neutral": neutral.std(),
+                "hit_rate_neutral": float((neutral.dropna() > 0).mean()),
+            })
+            for kind, series in (("raw", raw), ("neutralised", neutral)):
+                params = {"orientation": sign, "neutralised": kind == "neutralised",
+                          "decisions": [str(IN_SAMPLE[0]), str(IN_SAMPLE[1])]}
+                if kind == "neutralised":
+                    params["exposures"] = list(neutralise.EXPOSURES[name]) + ["sector"]
+                self.log_trial(name, params, {
+                    "mean_rank_ic": float(series.mean()), "n_months": int(series.notna().sum()),
+                }, registry_path=registry_path)
+        ic_monthly = pd.concat(monthly, ignore_index=True)
+        ic_summary = pd.DataFrame(rows)
+
+        ls = evaluation.long_short_returns(frame, "mom_12_1")
+        daily = evaluation.daily_long_short(self.returns, frame, "mom_12_1")
+        weights = evaluation.vol_scaled_weights(daily, ls.index)
+        h6 = (weights * ls).dropna()
+        h6_table = pd.DataFrame([
+            {"strategy": "H1", **evaluation.sharpe_with_se(ls),
+             "mean_monthly": ls.mean(), "worst_month": ls.min()},
+            {"strategy": "H6", **evaluation.sharpe_with_se(h6),
+             "mean_monthly": h6.mean(), "worst_month": h6.min()},
+        ])
+        self.log_trial("mom_vs", {"scaling": "portfolio", "window": evaluation.H6_WINDOW,
+                                  "target": evaluation.H6_TARGET, "cap": evaluation.H6_CAP},
+                       {"sharpe_h1": h6_table.loc[0, "sharpe"],
+                        "sharpe_h6": h6_table.loc[1, "sharpe"],
+                        "worst_h1": h6_table.loc[0, "worst_month"],
+                        "worst_h6": h6_table.loc[1, "worst_month"]},
+                       registry_path=registry_path)
+
+        isins = sorted(self.universe["isin"].unique())
+        ret = (self.returns[self.returns["isin"].isin(isins)]
+               .pivot(index="date", columns="isin", values="ret").sort_index())
+        market = signal_features.market_returns(ret, self.universe)
+        crash = evaluation.crash_months(
+            ls, evaluation.monthly_market_returns(market), in_sample_end=high)
+
+        ic_monthly.to_csv(self.processed_dir / "signal_ic_monthly.csv", index=False)
+        ic_summary.to_csv(self.processed_dir / "signal_ic_summary.csv", index=False)
+        crash.to_csv(self.processed_dir / "h1_crash_months.csv", index=False)
+        h6_table.to_csv(self.processed_dir / "h6_vs_h1.csv", index=False)
+        self.evaluation = {"ic_monthly": ic_monthly, "ic_summary": ic_summary,
+                           "crash_months": crash, "h6_vs_h1": h6_table}
+        self.done.append("evaluate_signals")
+        self._log("evaluate_signals: done, 11 trials logged")
+        return self.evaluation
+
     def log_trial(self, signal: str, parameters: dict, result, *,
                   registry_path=trial_registry.DEFAULT_PATH) -> int:
         """Record one signal test in the trial registry and return its id.
@@ -311,5 +451,10 @@ class SignalStudy:
         self.select_universe()
         # 6. Compare that universe with a survivor-only one: CSVs, figures and headline numbers.
         self.survivorship_report()
-        # 7. (week 6) Build the signals, neutralise them, test them.
+        # 7. Compute the six signals' inputs (H1 to H5) and forward returns at each month-end.
+        self.build_signals()
+        # 8. Remove beta, size and sector exposure from each signal.
+        self.neutralise_signals()
+        # Testing the signals is a trial, so evaluate_signals() is not part of run(): call it
+        # deliberately (signal_study_main.py --evaluate).
         return self

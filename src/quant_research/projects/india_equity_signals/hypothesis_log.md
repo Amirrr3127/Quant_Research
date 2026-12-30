@@ -101,4 +101,5 @@ Any change after the first data look is recorded here with a date and a reason. 
 
 | Date | Section changed | What changed and why | Trials affected |
 |---|---|---|---|
-| | | | |
+| 2026-12-30 | 2 (Sample window) | The last in-sample decision date moves from 2024-11-29 to 2024-10-31. The forward return of a 2024-11-29 decision runs to about 2025-01-02, inside the untouched final period. The 2024-11-29 decision is an embargo month used by neither period. The final period itself (from 2024-12-01) is unchanged. | None: no signal had been run |
+| 2026-12-30 | 4 (H6) | "Volatility-scaled" means portfolio-level scaling of the H1 long-short portfolio (Barroso and Santa-Clara, 2015). Ranks equal H1's, so the test is Sharpe ratio and worst months, not IC. Volatility window 126 days, 12% annual target, leverage cap 2. | None: no signal had been run |
