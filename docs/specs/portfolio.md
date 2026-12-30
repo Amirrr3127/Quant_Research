@@ -73,7 +73,9 @@ Three portfolio variants are tested on the in-sample decisions, at baseline cost
 The cost grid and the trading-rate sensitivity are reported but never used to pick a variant, so they are not trials. **The registry count goes from 11 to 14.** Momentum's Holm-adjusted p-value rises with it (0.0027 times m), so it passes only while m is 18 or fewer. Every later trial spends from that budget.
 
 ## Reported
-Per variant: gross and net annualised Sharpe ratios with standard errors, mean one-way turnover, mean cost in basis points a month, and the solve status counts. The nine-cell cost grid of net Sharpe for B and C. A check that every constraint holds on every date.
+Per variant: gross and net annualised Sharpe ratios with standard errors, mean one-way turnover, mean cost in basis points a month, and the solve status counts. The nine-cell cost grid of net Sharpe for B and C: the weights stay fixed at the baseline-cost solution and only the cost
+charged on them is re-priced for each cell, so the grid shows how much the result depends on the cost assumption and
+does not re-optimise. A check that every constraint holds on every date.
 
 ## What would make it wrong
 - **Lookahead in the weights or the scale:** Guard: the truncation and perturbation tests.
