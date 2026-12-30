@@ -3,6 +3,7 @@ pandas
 scipy
 pyarrow
 matplotlib
+cvxpy
 
 # dev
 pytest
