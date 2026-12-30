@@ -3,6 +3,8 @@
 python signal_study_main.py              data layer, survivorship, signals and neutralisation
 python signal_study_main.py --evaluate   also test the signals on the in-sample window. This logs
                                          11 trials in trial_registry/trials.csv, so run it on purpose.
+python signal_study_main.py --infer      Newey-West, Holm, Fama-MacBeth, decay and deciles on the
+                                         saved evaluation. Logs nothing.
 """
 import sys
 
@@ -35,6 +37,19 @@ def main() -> None:
     cov = study.sector_coverage
     print(f"sector coverage: {cov['rows_classified']:.1%} of universe rows, "
           f"{cov['names_classified']:.1%} of names")
+    if "--infer" in sys.argv:
+        study.load_evaluation()
+        out = study.infer_signals()
+        print("inference on the neutralised mean IC (Newey-West, 3 lags; family size from the registry):")
+        cols = ["signal", "mean_ic_neutral", "t_nw3", "p", "holm", "bh", "m", "passes"]
+        print(out["inference"][cols].round(4).to_string(index=False))
+        print("robustness: t with 1 and 6 lags, Fama-MacBeth slope and t:")
+        cols = ["signal", "t_nw1", "t_nw6", "fm_mean", "fm_t"]
+        print(out["inference"][cols].round(4).to_string(index=False))
+        print("IC decay half-life (market days):")
+        print(out["half_life"].round(3).to_string(index=False))
+        print("decile spread and turnover:")
+        print(out["turnover"].round(4).to_string(index=False))
     if "--evaluate" in sys.argv:
         out = study.evaluate_signals()
         print("in-sample rank IC (oriented, so positive means it works as hypothesised):")

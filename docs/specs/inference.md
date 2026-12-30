@@ -54,8 +54,10 @@ descriptive checks (Fama-MacBeth, decay, decile spreads with turnover).
 - Standard error: Newey-West with max(3, ceil(h / 21)) lags, because horizons beyond a month overlap.
 - Half-life: if the daily predictive correlation decays as exp(-lambda * k), then IC(h) * sqrt(h)
   = a * (1 - exp(-lambda * h)). Fit a and lambda by nonlinear least squares over h = 1 to 60,
-  and the half-life is ln(2) / lambda. If the fit finds no decay (lambda at its lower bound of
-  1e-3), report "no decay detected" and not a number.
+  and the half-life is ln(2) / lambda. If the fit finds no decay (lambda below 2e-3, from a
+  lower bound of 1e-3), report "no decay detected" and not a number. If lambda runs into its
+  upper bound of 1 (all the effect on day one, usually a signal with no real IC), report "fit at
+  upper bound" and no number.
 
 ## Decile spreads with turnover (descriptive, fixed here)
 - Each month, split the names into 10 equal-count bins by the oriented neutralised signal and
@@ -86,4 +88,4 @@ variant and gets logged first.
 - **Holm and Benjamini-Hochberg** match hand calculations, never go below the raw p-value, and keep the order of the p-values.
 - **Non-overlapping subsample** (every second month) gives a similar mean IC to the full sample on simulated data.
 - **Decay curve** recovers the half-life of a simulated signal with a known decay rate, and reports no decay for a signal with constant predictive power.
-- **Decile spread** equals a hand calculation, and turnover is 0 for a stable ranking and about 1 for a random one.
+- **Decile spread** equals a hand calculation, and turnover is 0 for a stable ranking and about 0.9 (one minus a tenth) for a random one.

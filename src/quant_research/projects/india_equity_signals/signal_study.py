@@ -12,7 +12,7 @@ from pathlib import Path
 import pandas as pd
 
 from quant_research.common import preprocessing, trial_registry
-from quant_research.projects.india_equity_signals import evaluation, neutralise
+from quant_research.projects.india_equity_signals import evaluation, inference, neutralise
 from quant_research.projects.india_equity_signals import signals as signal_features
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -53,6 +53,7 @@ class SignalStudy:
     signals: pd.DataFrame = field(init=False, repr=False, default=None)
     sector_coverage: dict = field(init=False, repr=False, default=None)
     evaluation: dict = field(init=False, repr=False, default=None)
+    inference: dict = field(init=False, repr=False, default=None)
     done: list = field(init=False, default_factory=list)
 
     def __post_init__(self):
@@ -423,6 +424,84 @@ class SignalStudy:
         self.done.append("evaluate_signals")
         self._log("evaluate_signals: done, 11 trials logged")
         return self.evaluation
+
+    def load_evaluation(self) -> dict:
+        """Read the monthly IC table that evaluate_signals saved, without testing anything again.
+
+        evaluate_signals logs trials every time it runs, so a later session loads its saved
+        result instead. Sets self.evaluation to a dict holding ic_monthly only.
+        """
+        path = self.processed_dir / "signal_ic_monthly.csv"
+        if not path.exists():
+            raise FileNotFoundError(f"{path} not found: evaluate_signals() has not been run")
+        self.evaluation = {"ic_monthly": pd.read_csv(path, parse_dates=["month_end"])}
+        return self.evaluation
+
+    def infer_signals(self, registry_path=trial_registry.DEFAULT_PATH, horizons=range(1, 61)
+                      ) -> dict:
+        """Statistics on the signals tested by evaluate_signals (spec: docs/specs/inference.md).
+
+        Per signal: the Newey-West t-statistic and two-sided p-value of the neutralised mean IC
+        (3 lags, with 1 and 6 as a check), Holm and Benjamini-Hochberg adjusted p-values with the
+        family size read from the registry, the Fama-MacBeth slope, and whether it passes: the
+        right sign and a Holm-adjusted p-value below 0.05. Also the IC decay curve and half-life,
+        decile returns and turnover. Only in-sample decisions are used. These are descriptive
+        checks on trials already logged, so nothing is logged here. Writes signal_inference.csv,
+        ic_decay.csv, ic_half_life.csv, decile_returns.csv and decile_turnover.csv.
+        """
+        if self.evaluation is None:
+            raise RuntimeError("evaluate_signals() must run before infer_signals()")
+        low, high = pd.Timestamp(IN_SAMPLE[0]), pd.Timestamp(IN_SAMPLE[1])
+        frame = self.signals[(self.signals["month_end"] >= low)
+                             & (self.signals["month_end"] <= high)]
+        isins = sorted(self.universe["isin"].unique())
+        adj = (self.returns[self.returns["isin"].isin(isins)]
+               .pivot(index="date", columns="isin", values="adj_close").sort_index())
+        ic = self.evaluation["ic_monthly"]
+
+        rows, decay, half_lives, deciles, turnover = [], [], [], [], []
+        for name, sign in signal_features.ORIENTATION.items():
+            neutral = f"{name}_n"
+            series = ic[ic["signal"] == name].set_index("month_end")["ic_neutral"]
+            main = inference.nw_t_test(series, lags=3)
+            fm = inference.fama_macbeth(frame, neutral, sign=sign)
+            rows.append({
+                "signal": name, "n_months": main["n"], "mean_ic_neutral": main["mean"],
+                "nw_se": main["se"], "t_nw3": main["t"], "p": main["p"],
+                "t_nw1": inference.nw_t_test(series, lags=1)["t"],
+                "t_nw6": inference.nw_t_test(series, lags=6)["t"],
+                "fm_mean": fm["mean"], "fm_t": fm["t"],
+            })
+            curve = inference.horizon_ics(adj, frame, neutral, horizons, sign=sign)
+            decay.append(curve.reset_index().assign(signal=name))
+            half_lives.append({"signal": name, **inference.fit_half_life(
+                curve.index.to_numpy(), curve["mean_ic"].to_numpy())})
+            report = inference.decile_report(frame, neutral, sign=sign)
+            deciles.append(pd.DataFrame({"signal": name, "decile": report["decile_means"].index,
+                                         "mean_return": report["decile_means"].to_numpy()}))
+            turnover.append({"signal": name, **report["summary"],
+                             "turnover_long": report["turnover"]["long"],
+                             "turnover_short": report["turnover"]["short"]})
+
+        table = pd.DataFrame(rows).set_index("signal")
+        adjusted = inference.adjusted_pvalues(table["p"], registry_path=registry_path)
+        table = table.join(adjusted[["holm", "bh", "m"]]).reset_index()
+        table["passes"] = ((table["mean_ic_neutral"] > 0) & (table["holm"] < 0.05)).astype(bool)
+        decay = pd.concat(decay, ignore_index=True)[["signal", "horizon", "mean_ic", "se",
+                                                     "n_months"]]
+        half_lives = pd.DataFrame(half_lives)
+        deciles = pd.concat(deciles, ignore_index=True)
+        turnover = pd.DataFrame(turnover)
+
+        for name, df in (("signal_inference", table), ("ic_decay", decay),
+                         ("ic_half_life", half_lives), ("decile_returns", deciles),
+                         ("decile_turnover", turnover)):
+            df.to_csv(self.processed_dir / f"{name}.csv", index=False)
+        self.inference = {"inference": table, "ic_decay": decay, "half_life": half_lives,
+                          "deciles": deciles, "turnover": turnover}
+        self.done.append("infer_signals")
+        self._log("infer_signals: done")
+        return self.inference
 
     def log_trial(self, signal: str, parameters: dict, result, *,
                   registry_path=trial_registry.DEFAULT_PATH) -> int:
