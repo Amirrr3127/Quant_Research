@@ -107,6 +107,14 @@
     "n_folds": 5,
     "n_blocks": 10,
     "min_months": 12,
-    "dsr_variance_rule": "1/T (no skill), observed spread as a check"
+    "dsr_variance_rule": "1/T (no skill), observed spread as a check",
+    "publication_dates": {
+      "mom_12_1": "1993-03",
+      "rev_1m": "1990-07",
+      "vol_60d": "2014-01",
+      "beta_60d": "2014-01",
+      "ivol_60d": "2006-02"
+    },
+    "min_publication_months": 24
   }
 }

@@ -315,3 +315,60 @@ def test_mean_ic_in_the_first_and_second_half_of_the_sample():
     out = val.ic_halves(ic)
     assert out["first"] == pytest.approx(0.04) and out["second"] == pytest.approx(0.01)
     assert out["change"] == pytest.approx(-0.03)
+
+
+# ------------------------------------------------------- publication-date split
+
+def ic_table(signal, values, start="2013-01-31"):
+    index = pd.date_range(start, periods=len(values), freq=pd.offsets.MonthEnd())
+    return pd.DataFrame({"month_end": index, "signal": signal, "ic_neutral": values})
+
+
+def test_the_publication_dates_cover_the_five_signals_and_parse_as_months():
+    assert set(val.PUBLICATION_DATES) == {"mom_12_1", "rev_1m", "vol_60d", "beta_60d", "ivol_60d"}
+    for published in val.PUBLICATION_DATES.values():
+        pd.Period(published, freq="M")
+
+
+def test_a_signal_published_before_the_sample_has_nothing_before_and_cannot_be_split():
+    ic = ic_table("mom_12_1", np.random.default_rng(0).normal(0.03, 0.08, 142))
+    out = val.publication_split(ic, {"mom_12_1": "1993-03"}).iloc[0]
+    assert (out["n_pre"], out["n_post"]) == (0, 142)
+    assert out["share_post"] == 1.0
+    assert not out["estimable"]
+    assert "after publication" in out["note"]
+    assert np.isnan(out["difference"]) and np.isnan(out["mean_ic_pre"])
+
+
+def test_a_split_with_enough_months_on_both_sides_reports_the_difference_and_its_error():
+    rng = np.random.default_rng(1)
+    before, after = rng.normal(0.05, 0.05, 40), rng.normal(0.02, 0.05, 50)
+    ic = ic_table("rev_1m", np.r_[before, after])            # first month 2013-01, 41st is 2016-05
+    out = val.publication_split(ic, {"rev_1m": "2016-05"}).iloc[0]
+    assert (out["n_pre"], out["n_post"]) == (40, 50)
+    assert out["estimable"] and out["note"] == ""
+    assert out["mean_ic_pre"] == pytest.approx(before.mean())
+    assert out["mean_ic_post"] == pytest.approx(after.mean())
+    assert out["difference"] == pytest.approx(after.mean() - before.mean())
+    from quant_research.projects.india_equity_signals import inference
+    expected_se = np.hypot(inference.newey_west_se(before, 3), inference.newey_west_se(after, 3))
+    assert out["se_difference"] == pytest.approx(expected_se)
+
+
+def test_the_publication_month_itself_counts_as_after():
+    ic = ic_table("rev_1m", np.full(60, 0.02) + np.arange(60) * 1e-4)
+    out = val.publication_split(ic, {"rev_1m": "2015-01"}).iloc[0]        # month 25 of the series
+    assert out["n_pre"] == 24 and out["n_post"] == 36
+
+
+def test_too_few_months_before_publication_is_not_estimable_and_the_note_says_how_few():
+    ic = ic_table("vol_60d", np.random.default_rng(2).normal(0.02, 0.08, 142))
+    out = val.publication_split(ic, {"vol_60d": "2014-01"}).iloc[0]
+    assert out["n_pre"] == 12 and not out["estimable"]
+    assert "12" in out["note"] and "24" in out["note"]
+
+
+def test_a_signal_without_ic_data_gets_a_row_that_says_so():
+    ic = ic_table("mom_12_1", np.zeros(30))
+    out = val.publication_split(ic, {"beta_60d": "2014-01"}).iloc[0]
+    assert out["signal"] == "beta_60d" and not out["estimable"] and "no IC data" in out["note"]

@@ -13,12 +13,23 @@ from scipy import stats
 
 from quant_research.common import trial_registry
 from quant_research.projects.india_equity_signals import evaluation as ev
+from quant_research.projects.india_equity_signals import inference
 from quant_research.projects.india_equity_signals import signals as sig
 
 EMBARGO_MONTHS = 2          # the return window of a decision ends after the next month-end
 N_FOLDS = 5
 N_BLOCKS = 10
 MIN_MONTHS = 12             # fewer months than this and a Sharpe ratio is not quoted
+
+# Publication months of the paper behind each signal, fixed in docs/specs/publication_split.md.
+PUBLICATION_DATES = {
+    "mom_12_1": "1993-03",   # Jegadeesh and Titman (1993)
+    "rev_1m": "1990-07",     # Jegadeesh (1990)
+    "vol_60d": "2014-01",    # Frazzini and Pedersen (2014), as cited in the log
+    "beta_60d": "2014-01",   # Frazzini and Pedersen (2014)
+    "ivol_60d": "2006-02",   # Ang, Hodrick, Xing and Zhang (2006), assumed: the log cites none
+}
+MIN_PUBLICATION_MONTHS = 24  # each side of the split needs this many months
 
 
 # -------------------------------------------------------------------------- audit
@@ -231,6 +242,47 @@ def regime_labels(market_daily: pd.Series, market_monthly: pd.Series, decisions,
         "sharp_rebound": (monthly > threshold) & (prior.reindex(decisions) < 0),
         "market_up": monthly > 0,
     }, index=decisions)
+
+
+def publication_split(ic_monthly: pd.DataFrame, dates=None,
+                      min_months: int = MIN_PUBLICATION_MONTHS) -> pd.DataFrame:
+    """Mean neutralised IC before and after each signal's publication month.
+
+    ic_monthly has month_end, signal and ic_neutral. A month is after publication if it is in the
+    publication month or later. A split is estimable only if both parts have at least min_months
+    months; otherwise the row says why. The difference (after minus before) has a standard error
+    from Newey-West on each part, combined as the square root of the sum of squares.
+    """
+    dates = PUBLICATION_DATES if dates is None else dates
+    rows = []
+    for signal, published in dates.items():
+        part = ic_monthly[ic_monthly["signal"] == signal]
+        series = part.set_index("month_end")["ic_neutral"].dropna()
+        row = {"signal": signal, "published": published, "n_pre": 0, "n_post": 0,
+               "share_post": float("nan"), "mean_ic_pre": float("nan"),
+               "mean_ic_post": float("nan"), "difference": float("nan"),
+               "se_difference": float("nan"), "estimable": False, "note": ""}
+        if series.empty:
+            row["note"] = "no IC data for this signal"
+            rows.append(row)
+            continue
+        after = series.index.to_period("M") >= pd.Period(published, freq="M")
+        pre, post = series[~after], series[after]
+        row.update(n_pre=len(pre), n_post=len(post), share_post=len(post) / len(series))
+        row["mean_ic_pre"] = float(pre.mean()) if len(pre) else float("nan")
+        row["mean_ic_post"] = float(post.mean()) if len(post) else float("nan")
+        if len(pre) == 0:
+            row["note"] = "every month is after publication, so there is nothing to compare"
+        elif len(pre) < min_months or len(post) < min_months:
+            row["note"] = (f"only {len(pre)} months before and {len(post)} after publication; "
+                           f"each side needs {min_months}")
+        else:
+            row["estimable"] = True
+            row["difference"] = row["mean_ic_post"] - row["mean_ic_pre"]
+            row["se_difference"] = float(math.hypot(
+                inference.newey_west_se(pre, 3), inference.newey_west_se(post, 3)))
+        rows.append(row)
+    return pd.DataFrame(rows)
 
 
 def ic_halves(ic: pd.Series) -> dict:

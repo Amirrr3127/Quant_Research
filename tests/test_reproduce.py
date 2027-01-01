@@ -330,3 +330,24 @@ def test_the_full_run_logs_sixteen_trials_in_its_own_registry(full_run):
 def test_the_skip_flag_stops_before_the_portfolio_outputs(fast_runs):
     outs, _, _ = fast_runs
     assert not (outs[0][0] / "processed" / "portfolio_summary.csv").exists()
+
+
+# ------------------------------------------------------------ derived tables
+
+def test_the_config_includes_the_publication_dates():
+    pytest.importorskip("cvxpy")
+    dates = rp.config_snapshot()["validation"]["publication_dates"]
+    assert dates["mom_12_1"] == "1993-03" and dates["vol_60d"] == "2014-01"
+
+
+def test_derive_tables_builds_the_publication_split_from_the_saved_ic_table(tmp_path):
+    processed = tmp_path / "processed"
+    processed.mkdir()
+    index = pd.date_range("2013-01-31", periods=30, freq=pd.offsets.MonthEnd())
+    ic = pd.concat([pd.DataFrame({"month_end": index, "signal": name, "ic_neutral": 0.02})
+                    for name in ("mom_12_1", "rev_1m", "vol_60d", "beta_60d", "ivol_60d")])
+    ic.to_csv(processed / "signal_ic_monthly.csv", index=False)
+    assert rp.derive_tables(tmp_path) == ["validation_publication_split.csv"]
+    table = pd.read_csv(processed / "validation_publication_split.csv")
+    assert len(table) == 5 and not table["estimable"].any()
+    assert rp.derive_tables(tmp_path / "nothing_here") == []

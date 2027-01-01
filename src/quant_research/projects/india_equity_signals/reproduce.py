@@ -146,6 +146,8 @@ def config_snapshot() -> dict:
             "n_blocks": validation.N_BLOCKS,
             "min_months": validation.MIN_MONTHS,
             "dsr_variance_rule": "1/T (no skill), observed spread as a check",
+            "publication_dates": dict(validation.PUBLICATION_DATES),
+            "min_publication_months": validation.MIN_PUBLICATION_MONTHS,
         },
     }
     return json.loads(json.dumps(snapshot, default=str))
@@ -340,6 +342,22 @@ def download_inputs(raw_dir: Path) -> None:
             target.write_bytes(response.read())
 
 
+def derive_tables(out_dir) -> list:
+    """Cheap tables computed from saved outputs, rebuilt every time so they cannot go stale.
+
+    Today that is the publication-date split (docs/specs/publication_split.md), made from the
+    saved monthly IC table. Returns the names of the files written.
+    """
+    processed = Path(out_dir) / "processed"
+    source = processed / "signal_ic_monthly.csv"
+    if not source.exists():
+        return []
+    ic = pd.read_csv(source, parse_dates=["month_end"])
+    validation.publication_split(ic).to_csv(processed / "validation_publication_split.csv",
+                                            index=False)
+    return ["validation_publication_split.csv"]
+
+
 def run_analysis(out_dir: Path, raw_dir: Path, from_parquet, skip_portfolio: bool,
                  verbose: bool) -> dict:
     """Rebuild every table and chart under out_dir with a fresh trial registry of its own."""
@@ -393,7 +411,8 @@ def run(out_dir, raw_dir=DEFAULT_RAW, stage: str = "all", from_parquet=None,
 
     if "analysis" in wanted:
         seconds.update(run_analysis(out_dir, raw_dir, from_parquet, skip_portfolio, verbose))
-        inputs = {"raw_manifest.csv": raw_dir / "manifest.csv",
+        derive_tables(out_dir)
+        inputs ={"raw_manifest.csv": raw_dir / "manifest.csv",
                   "nifty500_list.csv": raw_dir / "nifty500" / "ind_nifty500list.csv"}
         if (raw_dir / "bhavcopy" / "manifest.csv").exists():
             inputs["raw_manifest.csv"] = raw_dir / "bhavcopy" / "manifest.csv"
@@ -405,6 +424,7 @@ def run(out_dir, raw_dir=DEFAULT_RAW, stage: str = "all", from_parquet=None,
         report["stages_run"].append("analysis")
 
     if "verify" in wanted:
+        derive_tables(out_dir)
         roots = ledger_roots or {"processed": out_dir / "processed",
                                  "trial_registry": out_dir / "trial_registry",
                                  "notes": repo_root}
