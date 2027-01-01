@@ -229,3 +229,6 @@ __marimo__/
 data/
 .vscode/
 .DS_Store
+
+# Reproduction output (rebuilt by the reproduce command)
+reproduction/out/

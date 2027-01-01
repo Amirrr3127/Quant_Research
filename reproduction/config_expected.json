@@ -1,0 +1,112 @@
+{
+  "sample": {
+    "in_sample_start": "2013-01-31",
+    "in_sample_end": "2024-10-31",
+    "holdout_start": "2024-12-01",
+    "last_decision": "2026-11-30"
+  },
+  "universe": {
+    "top_n": 250,
+    "min_price": 10.0,
+    "min_history_days": 252,
+    "liquidity_window_days": 126,
+    "recent_trade_days": 10,
+    "alive_within_days": 10,
+    "jump_threshold": 0.25
+  },
+  "links": {
+    "link_tolerance": 0.25,
+    "max_gap_days": 10,
+    "max_overlap_days": 5,
+    "fund_prefixes": [
+      "INF"
+    ]
+  },
+  "signals": {
+    "window": 60,
+    "min_obs": 50,
+    "beta_shrink": 0.6666666666666666,
+    "fallback_days": 5,
+    "min_market_names": 50,
+    "orientation": {
+      "mom_12_1": 1,
+      "rev_1m": -1,
+      "vol_60d": -1,
+      "beta_60d": -1,
+      "ivol_60d": -1
+    }
+  },
+  "neutralisation": {
+    "exposures": {
+      "mom_12_1": [
+        "beta_60d",
+        "log_size"
+      ],
+      "rev_1m": [
+        "beta_60d",
+        "log_size"
+      ],
+      "vol_60d": [
+        "beta_60d",
+        "log_size"
+      ],
+      "beta_60d": [
+        "log_size"
+      ],
+      "ivol_60d": [
+        "beta_60d",
+        "log_size"
+      ]
+    },
+    "min_names": 100
+  },
+  "evaluation": {
+    "min_names": 100,
+    "h6_window": 126,
+    "h6_min_obs": 100,
+    "h6_target": 0.12,
+    "h6_cap": 2.0
+  },
+  "inference": {
+    "nw_lags": 3,
+    "min_names": 100,
+    "no_decay_lambda": 0.002,
+    "horizons": [
+      1,
+      60
+    ]
+  },
+  "portfolio": {
+    "limits": {
+      "gross": 2.0,
+      "cap": 0.02,
+      "beta": 0.05,
+      "sector": 0.02,
+      "annual_vol": 0.1,
+      "turnover": 1.0
+    },
+    "capital": 1000000000.0,
+    "spread_bps": 10.0,
+    "impact": 1.0,
+    "ic_lag": 2,
+    "min_ic_months": 24,
+    "ic_floor": 0.005,
+    "cost_grid_spread_bps": [
+      5,
+      10,
+      20
+    ],
+    "cost_grid_impact": [
+      0.5,
+      1.0,
+      1.5
+    ]
+  },
+  "validation": {
+    "embargo_months": 2,
+    "n_folds": 5,
+    "n_blocks": 10,
+    "min_months": 12,
+    "dsr_variance_rule": "1/T (no skill), observed spread as a check"
+  }
+}

@@ -34,6 +34,7 @@ class SignalStudy:
     raw_dir: Path = ROOT / "data" / "raw" / "bhavcopy"
     processed_dir: Path = ROOT / "data" / "processed"
     figure_dir: Path = ROOT / "docs" / "figures"
+    sector_file: Path = SECTOR_FILE
     keep_series: tuple = ("EQ", "BE")
     start: date = date(2012, 1, 2)
     end: date = date(2026, 12, 4)
@@ -63,6 +64,7 @@ class SignalStudy:
         self.raw_dir = Path(self.raw_dir)
         self.processed_dir = Path(self.processed_dir)
         self.figure_dir = Path(self.figure_dir)
+        self.sector_file = Path(self.sector_file)
         if not self.raw_dir.is_dir():
             raise FileNotFoundError(f"raw data folder not found: {self.raw_dir}")
         if self.start > self.end:
@@ -320,7 +322,7 @@ class SignalStudy:
                   f"{self.signals['month_end'].nunique()} month-ends")
         return self.signals
 
-    def neutralise_signals(self, sector_file=SECTOR_FILE) -> pd.DataFrame:
+    def neutralise_signals(self, sector_file=None) -> pd.DataFrame:
         """Add sectors and neutralised signals (name_n) to self.signals.
 
         Each month, each signal is regressed on beta, log size (log of average traded value) and
@@ -331,7 +333,7 @@ class SignalStudy:
         """
         if self.signals is None:
             raise RuntimeError("build_signals() must run before neutralise_signals()")
-        path = Path(sector_file)
+        path = Path(self.sector_file if sector_file is None else sector_file)
         if not path.exists():
             raise FileNotFoundError(f"sector file not found: {path}. Download the Nifty 500 "
                                     "constituent list (see docs/specs/signals.md).")
@@ -792,8 +794,10 @@ class SignalStudy:
 
     def run(self) -> "SignalStudy":
         """Run the whole study in order. Each step reads the previous step's result."""
-        # 1. Read the raw NSE files into one tidy table of ordinary shares.
-        self.load_raw_prices()
+        # 1. Read the raw NSE files into one tidy table of ordinary shares (skipped if the
+        #    prices were already set, as the reproduction test does with a synthetic panel).
+        if self.prices_raw is None:
+            self.load_raw_prices()
         # 2. Flag bad data: stale prices, duplicate dates, extreme returns.
         self.flag_quality()
         # 3. Follow each company across ISIN changes and leave out funds: the company panel.

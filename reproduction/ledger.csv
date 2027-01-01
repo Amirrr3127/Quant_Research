@@ -1,0 +1,62 @@
+id,claim,display,note_ref,file,query,column,agg,value,tol_abs,tol_rel,produced_by,config_keys
+L001,Survivor-only universe misses this share of point-in-time companies on average,8.5%,notes/week_05.md,processed/survivorship_gap.csv,,pct_missing,mean,8.5,0.05,0.0,SignalStudy.survivorship_report,"universe.*, sample.*"
+L002,... and this share of traded value on average,7.5%,notes/week_05.md,processed/survivorship_gap.csv,,pct_tv_missing,mean,7.5,0.05,0.0,SignalStudy.survivorship_report,"universe.*, sample.*"
+L003,Worst month share of names missing,23%,notes/week_05.md,processed/survivorship_gap.csv,,pct_missing,max,23.0,0.5,0.0,SignalStudy.survivorship_report,"universe.*, sample.*"
+L004,Worst month share of traded value missing,20%,notes/week_05.md,processed/survivorship_gap.csv,,pct_tv_missing,max,20.0,0.5,0.0,SignalStudy.survivorship_report,"universe.*, sample.*"
+L005,Companies that stopped trading,113 of the 733,notes/week_05.md,processed/survivorship_vanished.csv,vanished == True,isin,count,113.0,0.5,0.0,SignalStudy.survivorship_report,universe.alive_within_days
+L006,Companies ever in the universe,733,notes/week_05.md,processed/survivorship_vanished.csv,,isin,count,733.0,0.5,0.0,SignalStudy.survivorship_report,"universe.*, sample.*"
+L007,Number of ISIN links,505,notes/week_05.md,processed/company_links.csv,,old_isin,count,505.0,0.5,0.0,SignalStudy.link_companies,links.*
+L008,Pure ISIN changes,285,notes/week_05.md,processed/company_links.csv,link_type == 'same',old_isin,count,285.0,0.5,0.0,SignalStudy.link_companies,links.link_tolerance
+L009,Splits that came with a new ISIN,217,notes/week_05.md,processed/company_links.csv,link_type == 'split',old_isin,count,217.0,0.5,0.0,SignalStudy.link_companies,links.link_tolerance
+L010,Links left for review,3 left for review,notes/week_05.md,processed/company_links.csv,link_type == 'review',old_isin,count,3.0,0.5,0.0,SignalStudy.link_companies,links.link_tolerance
+L011,Sector coverage of universe rows,79%,notes/week_06.md,processed/sector_coverage.csv,,rows_classified,value,0.79,0.005,0.0,SignalStudy.neutralise_signals,neutralisation.*
+L012,Sector coverage of names,55%,notes/week_06.md,processed/sector_coverage.csv,,names_classified,value,0.55,0.005,0.0,SignalStudy.neutralise_signals,neutralisation.*
+L013,Momentum raw rank IC,0.036,notes/week_06.md,processed/signal_ic_summary.csv,signal == 'mom_12_1',mean_ic_raw,value,0.036,0.0005,0.0,SignalStudy.evaluate_signals,"signals.*, sample.*"
+L014,Momentum neutralised rank IC,0.030,notes/week_06.md,processed/signal_ic_summary.csv,signal == 'mom_12_1',mean_ic_neutral,value,0.03,0.0005,0.0,SignalStudy.evaluate_signals,"signals.*, neutralisation.*"
+L015,Momentum hit rate,hit rate 63%,notes/week_06.md,processed/signal_ic_summary.csv,signal == 'mom_12_1',hit_rate_neutral,value,0.63,0.005,0.0,SignalStudy.evaluate_signals,signals.*
+L016,H1 long-short Sharpe,0.52,notes/week_06.md,processed/h6_vs_h1.csv,strategy == 'H1',sharpe,value,0.52,0.005,0.0,SignalStudy.evaluate_signals,evaluation.*
+L017,H6 Sharpe,0.51,notes/week_06.md,processed/h6_vs_h1.csv,strategy == 'H6',sharpe,value,0.51,0.005,0.0,SignalStudy.evaluate_signals,evaluation.h6_*
+L018,H1 worst month,-27.9%,notes/week_06.md,processed/h6_vs_h1.csv,strategy == 'H1',worst_month,value,-0.279,0.0005,0.0,SignalStudy.evaluate_signals,evaluation.*
+L019,H6 worst month,-15.0%,notes/week_06.md,processed/h6_vs_h1.csv,strategy == 'H6',worst_month,value,-0.15,0.0005,0.0,SignalStudy.evaluate_signals,evaluation.h6_*
+L020,Worst H1 months that meet the sharp-rebound definition,5 of the 10 worst,notes/week_06.md,processed/h1_crash_months.csv,sharp_rebound == True,month_end,count,5.0,0.5,0.0,SignalStudy.evaluate_signals,evaluation.*
+L021,Momentum Newey-West t-statistic,t = 3.05,notes/week_07.md,processed/signal_inference.csv,signal == 'mom_12_1',t_nw3,value,3.05,0.005,0.0,SignalStudy.infer_signals,inference.nw_lags
+L022,Momentum p-value,p = 0.003,notes/week_07.md,processed/signal_inference.csv,signal == 'mom_12_1',p,value,0.003,0.0005,0.0,SignalStudy.infer_signals,inference.nw_lags
+L023,Momentum Holm-adjusted p-value at 11 trials,Holm-adjusted 0.030,notes/week_07.md,processed/signal_inference.csv,signal == 'mom_12_1',holm,value,0.03,0.0005,0.0,SignalStudy.infer_signals,inference.*
+L024,Low volatility Holm-adjusted p-value,0.080,notes/week_07.md,processed/signal_inference.csv,signal == 'vol_60d',holm,value,0.08,0.0005,0.0,SignalStudy.infer_signals,inference.*
+L025,Idiosyncratic volatility Holm-adjusted p-value,0.065,notes/week_07.md,processed/signal_inference.csv,signal == 'ivol_60d',holm,value,0.065,0.0005,0.0,SignalStudy.infer_signals,inference.*
+L026,Low volatility Benjamini-Hochberg value,0.032,notes/week_07.md,processed/signal_inference.csv,signal == 'vol_60d',bh,value,0.032,0.0005,0.0,SignalStudy.infer_signals,inference.*
+L027,Momentum Fama-MacBeth slope,0.86% a month,notes/week_07.md,processed/signal_inference.csv,signal == 'mom_12_1',fm_mean,value,0.0086,5e-05,0.0,SignalStudy.infer_signals,inference.nw_lags
+L028,Momentum decile spread,1.06% a month,notes/week_07.md,processed/decile_turnover.csv,signal == 'mom_12_1',mean_spread,value,0.0106,5e-05,0.0,SignalStudy.infer_signals,evaluation.min_names
+L029,Momentum decile-spread Sharpe,0.69,notes/week_07.md,processed/decile_turnover.csv,signal == 'mom_12_1',sharpe,value,0.69,0.005,0.0,SignalStudy.infer_signals,evaluation.min_names
+L030,Momentum long-leg turnover,29%,notes/week_07.md,processed/decile_turnover.csv,signal == 'mom_12_1',turnover_long,value,0.29,0.005,0.0,SignalStudy.infer_signals,evaluation.min_names
+L031,Reversal long-leg turnover,87%,notes/week_07.md,processed/decile_turnover.csv,signal == 'rev_1m',turnover_long,value,0.87,0.005,0.0,SignalStudy.infer_signals,evaluation.min_names
+L032,Momentum half-life in market days,66 market days,notes/week_07.md,processed/ic_half_life.csv,signal == 'mom_12_1',half_life,value,66.0,0.5,0.0,SignalStudy.infer_signals,inference.no_decay_lambda
+L033,Portfolio A net Sharpe,"A 0.07, B 0.19, C 0.03",notes/week_08.md,processed/portfolio_summary.csv,variant == 'A',net_sharpe,value,0.07,0.005,0.0,SignalStudy.build_portfolios,portfolio.*
+L034,Portfolio B net Sharpe,B 0.19,notes/week_08.md,processed/portfolio_summary.csv,variant == 'B',net_sharpe,value,0.19,0.005,0.0,SignalStudy.build_portfolios,portfolio.*
+L035,Portfolio C net Sharpe,C 0.03,notes/week_08.md,processed/portfolio_summary.csv,variant == 'C',net_sharpe,value,0.03,0.005,0.0,SignalStudy.build_portfolios,portfolio.*
+L036,Portfolio A gross Sharpe,"A 0.24, B 0.31, C 0.57",notes/week_08.md,processed/portfolio_summary.csv,variant == 'A',gross_sharpe,value,0.24,0.005,0.0,SignalStudy.build_portfolios,portfolio.*
+L037,Portfolio C gross Sharpe,0.57,notes/week_08.md,processed/portfolio_summary.csv,variant == 'C',gross_sharpe,value,0.57,0.005,0.0,SignalStudy.build_portfolios,portfolio.*
+L038,Portfolio C cost per month in basis points,36.6,notes/week_08.md,processed/portfolio_summary.csv,variant == 'C',mean_cost_bps,value,36.6,0.05,0.0,SignalStudy.build_portfolios,"portfolio.spread_bps, portfolio.impact"
+L039,Portfolio C one-way turnover,48%,notes/week_08.md,processed/portfolio_summary.csv,variant == 'C',mean_turnover,value,0.48,0.005,0.0,SignalStudy.build_portfolios,portfolio.*
+L040,Months in the portfolio simulation,117 months,notes/week_08.md,processed/portfolio_summary.csv,variant == 'A',n_months,value,117.0,0.5,0.0,SignalStudy.build_portfolios,"portfolio.ic_lag, portfolio.min_ic_months"
+L041,Best C cost-grid net Sharpe,+0.30,notes/week_08.md,processed/portfolio_cost_grid.csv,variant == 'C',net_sharpe,max,0.3,0.005,0.0,portfolio.reprice,portfolio.cost_grid_*
+L042,Worst C cost-grid net Sharpe,-0.28,notes/week_08.md,processed/portfolio_cost_grid.csv,variant == 'C',net_sharpe,min,-0.28,0.005,0.0,portfolio.reprice,portfolio.cost_grid_*
+L043,Audit: decisions checked,117 decisions,notes/week_09.md,processed/validation_audit.csv,,decision,count,117.0,0.5,0.0,SignalStudy.run_validation,validation.embargo_months
+L044,Audit: decisions that leak,0 leaks,notes/week_09.md,processed/validation_audit.csv,,leaks,sum,0.0,0.5,0.0,SignalStudy.run_validation,validation.embargo_months
+L045,Momentum long-short deflated Sharpe ratio,"momentum long-short (neutralised, annual Sharpe 0.86) 0.81",notes/week_09.md,processed/validation_dsr.csv,strategy == 'ls_mom_12_1_neutral',dsr,value,0.81,0.005,0.0,SignalStudy.run_validation,validation.dsr_variance_rule
+L046,Momentum long-short annual Sharpe,annual Sharpe 0.86,notes/week_09.md,processed/validation_dsr.csv,strategy == 'ls_mom_12_1_neutral',annual_sharpe,value,0.86,0.005,0.0,SignalStudy.run_validation,validation.*
+L047,Deflated Sharpe ratio of A,A 0.06,notes/week_09.md,processed/validation_dsr.csv,strategy == 'A',dsr,value,0.06,0.005,0.0,SignalStudy.run_validation,validation.dsr_variance_rule
+L048,Deflated Sharpe ratio of B,B 0.12,notes/week_09.md,processed/validation_dsr.csv,strategy == 'B',dsr,value,0.12,0.005,0.0,SignalStudy.run_validation,validation.dsr_variance_rule
+L049,Deflated Sharpe ratio of C,C 0.04,notes/week_09.md,processed/validation_dsr.csv,strategy == 'C',dsr,value,0.04,0.005,0.0,SignalStudy.run_validation,validation.dsr_variance_rule
+L050,Trials counted in the deflated Sharpe ratio,at 16 trials,notes/week_09.md,processed/validation_dsr.csv,,n_trials,max,16.0,0.5,0.0,validation.deflated_sharpe_registry,validation.*
+L051,Probability of backtest overfitting,overfitting 0.33,notes/week_09.md,processed/validation_pbo.csv,,pbo,value,0.33,0.005,0.0,validation.pbo,validation.n_blocks
+L052,Out-of-sample slope in the PBO test,-0.46,notes/week_09.md,processed/validation_pbo.csv,,oos_slope,value,-0.46,0.005,0.0,validation.pbo,validation.n_blocks
+L053,"Sharpe difference A against B, t-statistic",t = -0.7,notes/week_09.md,processed/validation_sharpe_differences.csv,comparison == 'A_vs_B',t,value,-0.7,0.05,0.0,validation.sharpe_difference,
+L054,"Sharpe difference B against C, t-statistic",0.8,notes/week_09.md,processed/validation_sharpe_differences.csv,comparison == 'B_vs_C',t,value,0.8,0.05,0.0,validation.sharpe_difference,
+L055,"B with a 1% cap, net Sharpe",-0.04,notes/week_09.md,processed/validation_sensitivity.csv,cell == 'B_cap1',net_sharpe,value,-0.04,0.005,0.0,SignalStudy.run_validation,portfolio.limits.cap
+L056,"C with trading rate 0.25, net Sharpe",0.13,notes/week_09.md,processed/validation_sensitivity.csv,cell == 'C_rate025',net_sharpe,value,0.13,0.005,0.0,SignalStudy.run_validation,portfolio.*
+L057,"C with trading rate 0.25, turnover",27%,notes/week_09.md,processed/validation_sensitivity.csv,cell == 'C_rate025',mean_turnover,value,0.27,0.005,0.0,SignalStudy.run_validation,portfolio.*
+L058,"Momentum mean IC, first half",0.036 to 0.023,notes/week_09.md,processed/validation_ic_halves.csv,signal == 'mom_12_1',first,value,0.036,0.0005,0.0,validation.ic_halves,signals.*
+L059,"Momentum mean IC, second half",0.023,notes/week_09.md,processed/validation_ic_halves.csv,signal == 'mom_12_1',second,value,0.023,0.0005,0.0,validation.ic_halves,signals.*
+L060,"Low beta mean IC, second half",0.011,notes/week_09.md,processed/validation_ic_halves.csv,signal == 'beta_60d',second,value,0.011,0.0005,0.0,validation.ic_halves,signals.*
+L061,Trials in the registry,16 trials,notes/week_09.md,trial_registry/trials.csv,,signal,count,16.0,0.5,0.0,trial_registry.log_trial,

@@ -9,7 +9,7 @@
 
 Project A, in-sample (142 months):
 - **Momentum is the only signal that passes.** Newey-West t = 3.05, p = 0.003, Holm-adjusted 0.030. The t-statistic is stable at 1 and 6 lags (3.2 and 3.0). Fama-MacBeth gives 0.86% a month (t = 2.3). The top-minus-bottom decile spread is 1.06% a month (t = 2.2, Sharpe 0.69 with standard error 0.29). One-way turnover is about 29% and 32% a month. Its half-life is about 66 market days.
-- **Low volatility and idiosyncratic volatility** have significant IC (t = 2.7 and 2.8) but miss Holm (0.080 and 0.065). They pass Benjamini-Hochberg (0.033 each). Their decile spreads and Fama-MacBeth slopes are about zero, so the ranking has information that does not reach the extreme deciles. Half-lives are 14 to 17 days.
+- **Low volatility and idiosyncratic volatility** have significant IC (t = 2.7 and 2.8) but miss Holm (0.080 and 0.065). They pass Benjamini-Hochberg (0.032 each). Their decile spreads and Fama-MacBeth slopes are about zero, so the ranking has information that does not reach the extreme deciles. Half-lives are 14 to 17 days.
 - **Low beta and reversal** are not significant (Holm 1.00). Reversal also turns over about 87% a month.
 
 Asset pricing, 25 size and book-to-market portfolios against the three-factor model, 1963-07 to 2025-12:
